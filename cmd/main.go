@@ -313,15 +313,64 @@ func setupAdvisorServer(
 		IdleTimeout:       60 * time.Second,
 	}
 
-	advisorCertWatcher, err := certwatcher.New(
-		filepath.Join(advisorCertPath, advisorCertName),
-		filepath.Join(advisorCertPath, advisorCertKey),
+	advisorTLSServer, err := newAdvisorTLSServer(
+		mgr, advisorMux, advisorTLSAddr, advisorCertPath, advisorCertName, advisorCertKey, advisorTLSOpts,
 	)
 	if err != nil {
-		return fmt.Errorf("initialize migration advisor HTTPS certificate watcher: %w", err)
+		return err
+	}
+
+	return mgr.Add(runnableFunc(func(ctx context.Context) error {
+		servers := []*http.Server{advisorServer}
+		errCh := make(chan error, 2)
+		go func() { errCh <- advisorServer.ListenAndServe() }()
+		if advisorTLSServer != nil {
+			servers = append(servers, advisorTLSServer)
+			setupLog.Info("Starting migration advisor API servers",
+				"httpAddr", advisorAddr, "httpsAddr", advisorTLSAddr)
+			go func() { errCh <- advisorTLSServer.ListenAndServeTLS("", "") }()
+		} else {
+			setupLog.Info("Starting migration advisor API server without HTTPS",
+				"httpAddr", advisorAddr, "certPath", advisorCertPath)
+		}
+
+		select {
+		case <-ctx.Done():
+			return shutdownAdvisorServers(servers...)
+		case err := <-errCh:
+			shutdownErr := shutdownAdvisorServers(servers...)
+			if errors.Is(err, http.ErrServerClosed) {
+				return shutdownErr
+			}
+			return errors.Join(err, shutdownErr)
+		}
+	}))
+}
+
+// newAdvisorTLSServer returns the TLS listener when the serving certificate is
+// mounted. Kind-based e2e deploys have no OpenShift service CA secret, so they
+// keep the plain HTTP listener and do not fail startup.
+func newAdvisorTLSServer(
+	mgr ctrl.Manager,
+	handler http.Handler,
+	advisorTLSAddr, advisorCertPath, advisorCertName, advisorCertKey string,
+	advisorTLSOpts []func(*tls.Config),
+) (*http.Server, error) {
+	certFile := filepath.Join(advisorCertPath, advisorCertName)
+	keyFile := filepath.Join(advisorCertPath, advisorCertKey)
+	if _, err := os.Stat(certFile); err != nil {
+		return nil, nil
+	}
+	if _, err := os.Stat(keyFile); err != nil {
+		return nil, nil
+	}
+
+	advisorCertWatcher, err := certwatcher.New(certFile, keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("initialize migration advisor HTTPS certificate watcher: %w", err)
 	}
 	if err := mgr.Add(advisorCertWatcher); err != nil {
-		return fmt.Errorf("add migration advisor HTTPS certificate watcher: %w", err)
+		return nil, fmt.Errorf("add migration advisor HTTPS certificate watcher: %w", err)
 	}
 
 	advisorTLSConfig := &tls.Config{}
@@ -330,34 +379,15 @@ func setupAdvisorServer(
 	}
 	advisorTLSConfig.GetCertificate = advisorCertWatcher.GetCertificate
 
-	advisorTLSServer := &http.Server{
+	return &http.Server{
 		Addr:              advisorTLSAddr,
-		Handler:           advisorMux,
+		Handler:           handler,
 		TLSConfig:         advisorTLSConfig,
 		ReadTimeout:       30 * time.Second,
 		ReadHeaderTimeout: 10 * time.Second,
-		WriteTimeout:      cclmca.AdvisorHTTPWriteTimeout,
+		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
-	}
-
-	return mgr.Add(runnableFunc(func(ctx context.Context) error {
-		setupLog.Info("Starting migration advisor API servers",
-			"httpAddr", advisorAddr, "httpsAddr", advisorTLSAddr)
-		errCh := make(chan error, 2)
-		go func() { errCh <- advisorServer.ListenAndServe() }()
-		go func() { errCh <- advisorTLSServer.ListenAndServeTLS("", "") }()
-
-		select {
-		case <-ctx.Done():
-			return shutdownAdvisorServers(advisorServer, advisorTLSServer)
-		case err := <-errCh:
-			shutdownErr := shutdownAdvisorServers(advisorServer, advisorTLSServer)
-			if errors.Is(err, http.ErrServerClosed) {
-				return shutdownErr
-			}
-			return errors.Join(err, shutdownErr)
-		}
-	}))
+	}, nil
 }
 
 func shutdownAdvisorServers(servers ...*http.Server) error {
