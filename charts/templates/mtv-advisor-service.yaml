@@ -3,6 +3,8 @@ kind: Service
 metadata:
   name: mtv-advisor-service
   namespace: {{ .Values.global.namespace }}
+  annotations:
+    service.beta.openshift.io/serving-cert-secret-name: mtv-advisor-service-cert
 spec:
   selector:
     app: mtv-integrations
@@ -12,3 +14,7 @@ spec:
       protocol: TCP
       port: 8082
       targetPort: advisor-http
+    - name: advisor-https
+      protocol: TCP
+      port: 8443
+      targetPort: advisor-https

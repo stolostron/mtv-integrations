@@ -10,7 +10,7 @@ Migration Advisor provides an HTTP API that evaluates where a source VM can be m
 - ranked candidate clusters
 - excluded clusters with reasons
 
-The API is served by the manager process on `--advisor-addr` (default `:8082`).
+The API is served by the manager process on two listeners with the same endpoints: `--advisor-addr` (default `:8082`, plain HTTP for the existing Route and direct callers) and `--advisor-tls-addr` (default `:8443`, TLS for the OpenShift console).
 
 ## Endpoints
 
@@ -133,6 +133,7 @@ Useful flags:
 - `--search-api-endpoint=<url>`
 - `--thanos-host=<url>`
 - `--advisor-addr=<host:port>`
+- `--advisor-tls-addr=<host:port>`
 
 ## E2E Testing
 
