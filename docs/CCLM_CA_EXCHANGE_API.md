@@ -6,7 +6,7 @@ Related: [Architecture — CA exchange](ARCHITECTURE.md#proxy-cclm-ca-exchange-a
 
 ## Endpoint
 
-`POST /api/v1/proxy-cclm/ca-exchange` on the **migration advisor HTTP server** (default port **`8082`**, same listener as `/api/v1/migration-targets`). Override with manager flag `--advisor-addr`.
+`POST /api/v1/proxy-cclm/ca-exchange` is served by the migration advisor. The same advisor endpoints are available on plain HTTP port **`8082`** (`--advisor-addr`) and TLS port **`8443`** (`--advisor-tls-addr`).
 
 ### `GET /api/v1/proxy-cclm/health`
 
