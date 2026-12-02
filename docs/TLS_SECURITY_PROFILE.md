@@ -10,7 +10,7 @@ The mtv-integrations binary runs on the ACM hub and reads the cluster `APIServer
 |-----------|-------------|------|
 | Plan validation webhook | `:9443` `/validate-plan` | **TLS server** — `webhook.NewServer` with hub profile `TLSOpts` |
 | Metrics server | bind address (HTTPS when `--metrics-secure`) | **TLS server** — controller-runtime metrics `TLSOpts` |
-| Migration Advisor API | `:8443` (`--advisor-tls-addr`) | **TLS server** — same hub-profile `TLSOpts`; certificate from the OpenShift serving-cert secret for `mtv-advisor-service` |
+| Migration Advisor API | `:8443` (`--advisor-tls-addr`) | **TLS server** when the serving certificate is mounted — same hub-profile `TLSOpts`; certificate from the OpenShift serving-cert secret for `mtv-advisor-service`. Without that certificate the process keeps the HTTP listener and does not exit. |
 
 All three use the same `tlsProfileFunc` derived from `FetchAPIServerTLSProfile` in `cmd/main.go`.
 
