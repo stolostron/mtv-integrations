@@ -191,57 +191,78 @@ func TestCNVAddonWorkAgentsCanCreatePolicies(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			addon := loadManifest(t, tc.path, tc.replacements)
-			manifests := nestedSlice(t, addon, "spec", "agentSpec", "workload", "manifests")
-			roleFound := false
-			bindings := map[string]string{
+			assertAddonWorkAgentsCanCreatePolicies(t, tc.path, tc.replacements, "operatorpolicy-manager", map[string]string{
 				"operatorpolicy-manager-binding":        "klusterlet-work-sa",
 				"operatorpolicy-manager-hosted-binding": "klusterlet-{{CLUSTER_NAME}}-work-sa",
-			}
-			for _, raw := range manifests {
-				manifest := raw.(map[string]interface{})
-				metadata := nestedMap(t, manifest, "metadata")
-				switch manifest["kind"] {
-				case "Role":
-					if metadata["name"] != "operatorpolicy-manager" {
-						continue
-					}
-					roleFound = true
-					rules := nestedSlice(t, manifest, "rules")
-					if len(rules) != 1 {
-						t.Fatalf("expected one policy Role rule, got %#v", rules)
-					}
-					rule := rules[0].(map[string]interface{})
-					if !reflect.DeepEqual(nestedSlice(t, rule, "resources"),
-						[]interface{}{"operatorpolicies", "configurationpolicies"}) {
-						t.Fatalf("work agents need both policy resources, got %#v", rule["resources"])
-					}
-				case "RoleBinding":
-					name := metadata["name"].(string)
-					wantSubject, ok := bindings[name]
-					if !ok {
-						continue
-					}
-					if nestedMap(t, manifest, "roleRef")["name"] != "operatorpolicy-manager" {
-						t.Fatalf("%s must bind the policy Role", name)
-					}
-					subjects := nestedSlice(t, manifest, "subjects")
-					if len(subjects) != 1 || subjects[0].(map[string]interface{})["name"] != wantSubject {
-						t.Fatalf("%s has unexpected subjects: %#v", name, subjects)
-					}
-					delete(bindings, name)
-				}
-			}
-			if !roleFound || len(bindings) != 0 {
-				t.Fatalf("missing policy Role or work-agent bindings: role=%v, bindings=%#v", roleFound, bindings)
-			}
+			})
 		})
 	}
 }
 
 func TestCNVAddonTemplateDelimiterConfig(t *testing.T) {
-	standalone := loadManifestDocument(t, "addons/cnv-addon/cnv-clustermanagementaddon.yaml", 1, nil)
-	data, err := os.ReadFile(filepath.Join(repoRoot(), "charts/templates/cnv-clustermanagementaddon.yaml"))
+	assertAddonTemplateDelimiterConfig(
+		t,
+		"addons/cnv-addon/cnv-clustermanagementaddon.yaml",
+		"charts/templates/cnv-clustermanagementaddon.yaml",
+		"kubevirt-hyperconverged-template-values",
+		"CNV delimiter config must preserve the AddOnTemplate namespace",
+	)
+}
+
+func assertAddonWorkAgentsCanCreatePolicies(
+	t *testing.T, path string, replacements map[string]string, roleName string, bindings map[string]string,
+) {
+	t.Helper()
+	addon := loadManifest(t, path, replacements)
+	manifests := nestedSlice(t, addon, "spec", "agentSpec", "workload", "manifests")
+	roleFound := false
+	remaining := map[string]string{}
+	for k, v := range bindings {
+		remaining[k] = v
+	}
+	for _, raw := range manifests {
+		manifest := raw.(map[string]interface{})
+		metadata := nestedMap(t, manifest, "metadata")
+		switch manifest["kind"] {
+		case "Role":
+			if metadata["name"] != roleName {
+				continue
+			}
+			roleFound = true
+			rules := nestedSlice(t, manifest, "rules")
+			if len(rules) != 1 {
+				t.Fatalf("expected one policy Role rule, got %#v", rules)
+			}
+			rule := rules[0].(map[string]interface{})
+			if !reflect.DeepEqual(nestedSlice(t, rule, "resources"),
+				[]interface{}{"operatorpolicies", "configurationpolicies"}) {
+				t.Fatalf("work agents need both policy resources, got %#v", rule["resources"])
+			}
+		case "RoleBinding":
+			name := metadata["name"].(string)
+			wantSubject, ok := remaining[name]
+			if !ok {
+				continue
+			}
+			if nestedMap(t, manifest, "roleRef")["name"] != roleName {
+				t.Fatalf("%s must bind the policy Role", name)
+			}
+			subjects := nestedSlice(t, manifest, "subjects")
+			if len(subjects) != 1 || subjects[0].(map[string]interface{})["name"] != wantSubject {
+				t.Fatalf("%s has unexpected subjects: %#v", name, subjects)
+			}
+			delete(remaining, name)
+		}
+	}
+	if !roleFound || len(remaining) != 0 {
+		t.Fatalf("missing policy Role or work-agent bindings: role=%v, bindings=%#v", roleFound, remaining)
+	}
+}
+
+func assertAddonTemplateDelimiterConfig(t *testing.T, standaloneCMA, chartCMA, adcName, preserveMsg string) {
+	t.Helper()
+	standalone := loadManifestDocument(t, standaloneCMA, 1, nil)
+	data, err := os.ReadFile(filepath.Join(repoRoot(), chartCMA))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,8 +284,6 @@ func TestCNVAddonTemplateDelimiterConfig(t *testing.T) {
 		return output.String()
 	}
 
-	// Chart automation renders the source chart and rewrites its YAML before
-	// the operator renders the generated chart. The delimiter must survive both.
 	documents := strings.Split(render(string(data)), "\n---\n")
 	if len(documents) != 2 {
 		t.Fatalf("expected two chart documents, got %d", len(documents))
@@ -284,24 +303,23 @@ func TestCNVAddonTemplateDelimiterConfig(t *testing.T) {
 		t.Fatal("standalone and Helm delimiter configurations have diverged")
 	}
 	if standalone["spec"].(map[string]interface{})["agentInstallNamespace"] != "" {
-		t.Fatal("CNV delimiter config must preserve the AddOnTemplate namespace")
+		t.Fatal(preserveMsg)
 	}
 	variables := nestedSlice(t, standalone, "spec", "customizedVariables")
 	if len(variables) != 1 || variables[0].(map[string]interface{})["value"] != "{{" {
 		t.Fatalf("expected one literal opening delimiter, got %#v", variables)
 	}
-	addon := loadManifest(t, "addons/cnv-addon/cnv-clustermanagementaddon.yaml", nil)
+	addon := loadManifest(t, standaloneCMA, nil)
 	configs := nestedSlice(t, addon, "spec", "defaultConfigs")
 	found := false
 	for _, raw := range configs {
 		config := raw.(map[string]interface{})
-		if config["resource"] == "addondeploymentconfigs" &&
-			config["name"] == "kubevirt-hyperconverged-template-values" {
+		if config["resource"] == "addondeploymentconfigs" && config["name"] == adcName {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatal("CNV addon must use the delimiter AddOnDeploymentConfig")
+		t.Fatalf("addon must use the delimiter AddOnDeploymentConfig %s", adcName)
 	}
 }
 

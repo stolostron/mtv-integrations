@@ -17,8 +17,8 @@ The MTV Addon deploys the Migration Toolkit for Virtualization operator, which e
 
 ### Features
 - Deploys the MTV operator in the `openshift-mtv` namespace
-- Configures the ForkliftController with UI plugin, validation, and volume populator features enabled
 - Uses OperatorPolicy to manage the operator lifecycle
+- Uses ConfigurationPolicy to create `ForkliftController` and the `mtv-integrations` Namespace after the operator is Compliant (same pattern as the CNV HyperConverged ConfigurationPolicy)
 - Automatically upgrades the operator (Automatic approval)
 
 ### Requirements
