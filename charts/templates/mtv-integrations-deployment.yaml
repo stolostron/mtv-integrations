@@ -94,6 +94,9 @@ spec:
             - containerPort: 8082
               protocol: TCP
               name: advisor-http
+            - containerPort: 8443
+              protocol: TCP
+              name: advisor-https
           securityContext:
             privileged: false
             readOnlyRootFilesystem: true
@@ -125,6 +128,9 @@ spec:
             - mountPath: /var/run/secrets/service-ca
               name: service-ca
               readOnly: true
+            - mountPath: /tmp/advisor-server/serving-certs
+              name: advisor-cert
+              readOnly: true
       volumes:
         - name: cert
           secret:
@@ -133,6 +139,10 @@ spec:
         - name: service-ca
           configMap:
             name: mtv-integrations-service-ca
+        - name: advisor-cert
+          secret:
+            defaultMode: 420
+            secretName: mtv-advisor-service-cert
       {{- if .Values.global.pullSecret }}
       imagePullSecrets:
         - name: {{ .Values.global.pullSecret }}

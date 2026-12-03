@@ -19,6 +19,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
@@ -260,10 +261,12 @@ func setupAdvisorServer(
 	mgr ctrl.Manager,
 	dynamicClient dynamic.Interface,
 	restConfig *rest.Config,
-	searchAPIEndpoint, thanosHost, advisorAddr string,
+	searchAPIEndpoint, thanosHost, advisorAddr, advisorTLSAddr string,
+	advisorCertPath, advisorCertName, advisorCertKey string,
 	advisorCacheTTL time.Duration,
 	serviceCAPath string,
 	tlsOpts func(*tls.Config),
+	advisorTLSOpts []func(*tls.Config),
 ) error {
 	advisorHandler := &migrationadvisor.Handler{
 		DynamicClient:     dynamicClient,
@@ -320,19 +323,95 @@ func setupAdvisorServer(
 		WriteTimeout:      cclmca.AdvisorHTTPWriteTimeout,
 		IdleTimeout:       60 * time.Second,
 	}
+
+	advisorTLSServer, err := newAdvisorTLSServer(
+		mgr, advisorMux, advisorTLSAddr, advisorCertPath, advisorCertName, advisorCertKey, advisorTLSOpts,
+	)
+	if err != nil {
+		return err
+	}
+
 	return mgr.Add(runnableFunc(func(ctx context.Context) error {
-		setupLog.Info("Starting migration advisor API server", "addr", advisorAddr)
-		errCh := make(chan error, 1)
+		servers := []*http.Server{advisorServer}
+		errCh := make(chan error, 2)
 		go func() { errCh <- advisorServer.ListenAndServe() }()
+		if advisorTLSServer != nil {
+			servers = append(servers, advisorTLSServer)
+			setupLog.Info("Starting migration advisor API servers",
+				"httpAddr", advisorAddr, "httpsAddr", advisorTLSAddr)
+			go func() { errCh <- advisorTLSServer.ListenAndServeTLS("", "") }()
+		} else {
+			setupLog.Info("Starting migration advisor API server without HTTPS",
+				"httpAddr", advisorAddr, "certPath", advisorCertPath)
+		}
+
 		select {
 		case <-ctx.Done():
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			return advisorServer.Shutdown(shutdownCtx)
+			return shutdownAdvisorServers(servers...)
 		case err := <-errCh:
-			return err
+			shutdownErr := shutdownAdvisorServers(servers...)
+			if errors.Is(err, http.ErrServerClosed) {
+				return shutdownErr
+			}
+			return errors.Join(err, shutdownErr)
 		}
 	}))
+}
+
+// newAdvisorTLSServer returns the TLS listener when the serving certificate is
+// mounted. Kind-based e2e deploys have no OpenShift service CA secret, so they
+// keep the plain HTTP listener and do not fail startup.
+func newAdvisorTLSServer(
+	mgr ctrl.Manager,
+	handler http.Handler,
+	advisorTLSAddr, advisorCertPath, advisorCertName, advisorCertKey string,
+	advisorTLSOpts []func(*tls.Config),
+) (*http.Server, error) {
+	certFile := filepath.Join(advisorCertPath, advisorCertName)
+	keyFile := filepath.Join(advisorCertPath, advisorCertKey)
+	if _, err := os.Stat(certFile); err != nil {
+		return nil, nil
+	}
+	if _, err := os.Stat(keyFile); err != nil {
+		return nil, nil
+	}
+
+	advisorCertWatcher, err := certwatcher.New(certFile, keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("initialize migration advisor HTTPS certificate watcher: %w", err)
+	}
+	if err := mgr.Add(advisorCertWatcher); err != nil {
+		return nil, fmt.Errorf("add migration advisor HTTPS certificate watcher: %w", err)
+	}
+
+	advisorTLSConfig := &tls.Config{}
+	for _, tlsOpt := range advisorTLSOpts {
+		tlsOpt(advisorTLSConfig)
+	}
+	advisorTLSConfig.GetCertificate = advisorCertWatcher.GetCertificate
+
+	return &http.Server{
+		Addr:              advisorTLSAddr,
+		Handler:           handler,
+		TLSConfig:         advisorTLSConfig,
+		ReadTimeout:       30 * time.Second,
+		ReadHeaderTimeout: 10 * time.Second,
+		WriteTimeout:      cclmca.AdvisorHTTPWriteTimeout,
+		IdleTimeout:       60 * time.Second,
+	}, nil
+}
+
+func shutdownAdvisorServers(servers ...*http.Server) error {
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var shutdownErrs []error
+	for _, server := range servers {
+		if err := server.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			shutdownErrs = append(shutdownErrs, err)
+		}
+	}
+	return errors.Join(shutdownErrs...)
 }
 
 // getInitialTLSProfile fetches the TLS profile from the cluster's APIServer resource
@@ -417,7 +496,8 @@ func main() {
 	var tlsOpts []func(*tls.Config)
 	var searchAPIEndpoint string
 	var thanosHost string
-	var advisorAddr string
+	var advisorAddr, advisorTLSAddr string
+	var advisorCertPath, advisorCertName, advisorCertKey string
 	var advisorCacheTTL time.Duration
 	var serviceCAPath string
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
@@ -453,8 +533,17 @@ func main() {
 			"For local testing pass the Route URL, e.g. "+
 			"https://rbac-query-proxy-open-cluster-management-observability.apps.<hub-domain>")
 	flag.StringVar(&advisorAddr, "advisor-addr", ":8082",
-		"TCP address the migration advisor API listens on (plain HTTP, no TLS required). "+
+		"TCP address the migration advisor API listens on over plain HTTP (no TLS). "+
 			"Example: :8082 or 127.0.0.1:8082")
+	flag.StringVar(&advisorTLSAddr, "advisor-tls-addr", ":8443",
+		"TCP address the migration advisor API listens on over TLS. "+
+			"Example: :8443 or 127.0.0.1:8443")
+	flag.StringVar(&advisorCertPath, "advisor-cert-path", "/tmp/advisor-server/serving-certs",
+		"The directory that contains the migration advisor HTTPS certificate.")
+	flag.StringVar(&advisorCertName, "advisor-cert-name", "tls.crt",
+		"The name of the migration advisor HTTPS certificate file.")
+	flag.StringVar(&advisorCertKey, "advisor-cert-key", "tls.key",
+		"The name of the migration advisor HTTPS certificate key file.")
 	flag.DurationVar(&advisorCacheTTL, "advisor-cache-ttl", 0,
 		"How long cluster-wide data (node metrics, StorageClasses) is cached by the "+
 			"migration advisor. Defaults to 30s when not set.")
@@ -614,8 +703,9 @@ func main() {
 
 	if err := setupAdvisorServer(
 		mgr, dynamicClient, mgr.GetConfig(),
-		searchAPIEndpoint, thanosHost, advisorAddr, advisorCacheTTL,
-		serviceCAPath, tlsProfileFunc,
+		searchAPIEndpoint, thanosHost, advisorAddr, advisorTLSAddr,
+		advisorCertPath, advisorCertName, advisorCertKey, advisorCacheTTL,
+		serviceCAPath, tlsProfileFunc, tlsOpts,
 	); err != nil {
 		setupLog.Error(err, "unable to add advisor server to manager")
 		os.Exit(1)
