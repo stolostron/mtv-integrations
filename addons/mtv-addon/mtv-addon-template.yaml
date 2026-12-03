@@ -131,6 +131,10 @@ spec:
       propagationPolicy: SelectivelyOrphan
       selectivelyOrphans:
         orphaningRules:
+          - group: ""
+            resource: namespaces
+            namespace: ""
+            name: mtv-integrations
           - group: forklift.konveyor.io
             resource: forkliftcontrollers
             namespace: openshift-mtv
