@@ -5,7 +5,7 @@ metadata:
   labels:
     app.kubernetes.io/name: mtv-integrations
   name: proxy-cclm-ca-exchange-leases
-  namespace: mtv-integrations
+  namespace: {{ .Values.mtvIntegrationsHub.namespace }}
 rules:
 - apiGroups:
   - coordination.k8s.io

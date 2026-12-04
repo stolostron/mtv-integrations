@@ -7,6 +7,11 @@ global:
   pullSecret: null
   pullPolicy: Always
   hubSize: Small
+# Hub workload namespace for mtv-integrations controller artifacts (leases, etc.).
+# Use a dedicated Helm value so MCH chart regeneration does not rewrite it to
+# .Values.global.namespace (ACM hub install namespace).
+mtvIntegrationsHub:
+  namespace: mtv-integrations
 hubconfig:
   hubVersion: 2.15.0
   nodeSelector: null

@@ -3,4 +3,4 @@ kind: Namespace
 metadata:
   labels:
     app.kubernetes.io/name: mtv-integrations
-  name: mtv-integrations
+  name: {{ .Values.mtvIntegrationsHub.namespace }}
