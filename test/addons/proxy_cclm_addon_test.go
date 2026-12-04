@@ -137,7 +137,7 @@ func TestProxyCCLMPolicyManagerRBAC(t *testing.T) {
 	}
 }
 
-func TestProxyCCLMKubeVirtConfigurationPolicy(t *testing.T) {
+func TestProxyCCLMHyperConvergedConfigurationPolicy(t *testing.T) {
 	addon := loadManifest(t, "addons/proxy-cclm-addon/proxy-cclm-addon-template.yaml", nil)
 	manifests := nestedSlice(t, addon, "spec", "agentSpec", "workload", "manifests")
 	var policySpec map[string]interface{}
@@ -153,24 +153,27 @@ func TestProxyCCLMKubeVirtConfigurationPolicy(t *testing.T) {
 	}
 	templates := nestedSlice(t, policySpec, "object-templates")
 	if len(templates) != 1 {
-		t.Fatalf("expected one object-template (KubeVirt only), got %d", len(templates))
+		t.Fatalf("expected one object-template (HyperConverged only), got %d", len(templates))
 	}
-	kubevirtTpl := templates[0].(map[string]interface{})
-	if kubevirtTpl["complianceType"] != "musthave" {
-		t.Fatalf("unexpected complianceType: %v", kubevirtTpl["complianceType"])
+	hcoTpl := templates[0].(map[string]interface{})
+	if hcoTpl["complianceType"] != "musthave" {
+		t.Fatalf("unexpected complianceType: %v", hcoTpl["complianceType"])
 	}
-	def := nestedMap(t, kubevirtTpl, "objectDefinition")
-	if def["kind"] != "KubeVirt" {
-		t.Fatalf("object-template should be KubeVirt, got %v", def["kind"])
+	def := nestedMap(t, hcoTpl, "objectDefinition")
+	if def["apiVersion"] != "hco.kubevirt.io/v1" || def["kind"] != "HyperConverged" {
+		t.Fatalf("object-template should be HyperConverged v1, got %v/%v", def["apiVersion"], def["kind"])
 	}
-	gates := nestedSlice(t, def, "spec", "configuration", "developerConfiguration", "featureGates")
-	wantGates := []interface{}{"CrossClusterMigrationProxy"}
-	if !reflect.DeepEqual(gates, wantGates) {
-		t.Fatalf("unexpected featureGates: %#v", gates)
+	gates := nestedSlice(t, def, "spec", "featureGates")
+	if len(gates) != 1 {
+		t.Fatalf("expected one HCO feature gate, got %#v", gates)
 	}
-	migrations := nestedMap(t, def, "spec", "configuration", "migrations")
-	if migrations["decentralizedLiveMigrationDatapath"] != "Proxy" {
-		t.Fatalf("unexpected datapath: %#v", migrations["decentralizedLiveMigrationDatapath"])
+	gate := gates[0].(map[string]interface{})
+	if gate["name"] != "crossClusterMigrationProxy" {
+		t.Fatalf("unexpected feature gate: %#v", gate)
+	}
+	lmc := nestedMap(t, def, "spec", "virtualization", "liveMigrationConfig")
+	if lmc["decentralizedLiveMigrationDatapath"] != "Proxy" {
+		t.Fatalf("unexpected datapath: %#v", lmc["decentralizedLiveMigrationDatapath"])
 	}
 }
 
