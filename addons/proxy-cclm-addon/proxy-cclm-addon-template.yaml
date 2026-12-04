@@ -64,6 +64,7 @@ spec:
             - kind: ServiceAccount
               name: klusterlet-work-sa
               namespace: open-cluster-management-agent
+        # Proxy datapath via HyperConverged (HCO v1) on clusters labeled acm/proxy-cclm only.
         - apiVersion: policy.open-cluster-management.io/v1
           kind: ConfigurationPolicy
           metadata:
@@ -79,17 +80,16 @@ spec:
             object-templates:
               - complianceType: musthave
                 objectDefinition:
-                  apiVersion: kubevirt.io/v1
-                  kind: KubeVirt
+                  apiVersion: hco.kubevirt.io/v1
+                  kind: HyperConverged
                   metadata:
-                    name: kubevirt-kubevirt-hyperconverged
+                    name: kubevirt-hyperconverged
                     namespace: openshift-cnv
                   spec:
-                    configuration:
-                      developerConfiguration:
-                        featureGates:
-                          - CrossClusterMigrationProxy
-                      migrations:
+                    featureGates:
+                      - name: crossClusterMigrationProxy
+                    virtualization:
+                      liveMigrationConfig:
                         decentralizedLiveMigrationDatapath: Proxy
         - apiVersion: v1
           kind: Service

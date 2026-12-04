@@ -60,7 +60,7 @@ The addon is configured with:
 
 ### Purpose
 
-When a hub `ManagedCluster` is labeled `acm/proxy-cclm: "true"`, this addon applies the CCLM **Proxy** datapath on that spoke: a managed `ConfigurationPolicy` requires `KubeVirt` feature gates `DecentralizedLiveMigration` and `CrossClusterMigrationProxy` plus `decentralizedLiveMigrationDatapath: Proxy` (additional customer gates are allowed), plus the virt-synchronization `Service` and `Route` from `docs/examples/cross-cluster-sync-proxy.yaml`.
+When a hub `ManagedCluster` is labeled `acm/proxy-cclm: "true"`, this addon applies the CCLM **Proxy** datapath on that spoke: a managed `ConfigurationPolicy` requires **HyperConverged** (`crossClusterMigrationProxy` feature gate and `virtualization.liveMigrationConfig.decentralizedLiveMigrationDatapath: Proxy` per [HCO cluster configuration](https://github.com/kubevirt/hyperconverged-cluster-operator/blob/main/docs/cluster-configuration.md)); HCO propagates settings to KubeVirt. The addon also applies the virt-synchronization `Service` and `Route` from `docs/examples/cross-cluster-sync-proxy.yaml`.
 
 ### Requirements
 

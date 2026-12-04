@@ -75,9 +75,10 @@ spec:
               name: mtv-operator
               namespace: openshift-mtv
             upgradeApproval: Automatic
-        # ConfigurationPolicy applies ForkliftController and mtv-integrations
-        # Namespace after OperatorPolicy is Compliant (policy controller, not
-        # klusterlet-work-sa). Existing ForkliftController specs are left intact.
+        # ConfigurationPolicy applies mtv-integrations Namespace, proxy-cclm lease
+        # Role/RoleBinding, and ForkliftController after OperatorPolicy is Compliant
+        # (policy controller, not klusterlet-work-sa). Existing ForkliftController
+        # specs are left intact. Placement is local-cluster only (hub).
         - apiVersion: policy.open-cluster-management.io/v1
           kind: ConfigurationPolicy
           metadata:
@@ -105,6 +106,41 @@ spec:
                   kind: Namespace
                   metadata:
                     name: mtv-integrations
+              - complianceType: musthave
+                objectDefinition:
+                  apiVersion: rbac.authorization.k8s.io/v1
+                  kind: Role
+                  metadata:
+                    labels:
+                      app.kubernetes.io/name: mtv-integrations
+                    name: proxy-cclm-ca-exchange-leases
+                    namespace: mtv-integrations
+                  rules:
+                    - apiGroups:
+                        - coordination.k8s.io
+                      resources:
+                        - leases
+                      verbs:
+                        - get
+                        - create
+                        - update
+              - complianceType: musthave
+                objectDefinition:
+                  apiVersion: rbac.authorization.k8s.io/v1
+                  kind: RoleBinding
+                  metadata:
+                    labels:
+                      app.kubernetes.io/name: mtv-integrations
+                    name: proxy-cclm-ca-exchange-leases
+                    namespace: mtv-integrations
+                  roleRef:
+                    apiGroup: rbac.authorization.k8s.io
+                    kind: Role
+                    name: proxy-cclm-ca-exchange-leases
+                  subjects:
+                    - kind: ServiceAccount
+                      name: mtv-integrations-manager
+                      namespace: {{ .Values.global.namespace }}
               - complianceType: musthave
                 objectDefinition:
                   apiVersion: forklift.konveyor.io/v1beta1
