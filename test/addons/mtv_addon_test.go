@@ -30,8 +30,9 @@ const mtvOperatorPolicyName = "mtv-operator"
 
 func mtvChartReplacements() map[string]string {
 	return map[string]string{
-		"{{ `{{CLUSTER_NAME}}` }}":     "{{CLUSTER_NAME}}",
-		"{{`{{MTV_TEMPLATE_START}}`}}": "{{MTV_TEMPLATE_START}}",
+		"{{ `{{CLUSTER_NAME}}` }}":          "{{CLUSTER_NAME}}",
+		"{{`{{MTV_TEMPLATE_START}}`}}":      "{{MTV_TEMPLATE_START}}",
+		"{{ .Values.global.namespace }}":    "open-cluster-management",
 	}
 }
 
@@ -144,7 +145,7 @@ func TestMTVConfigurationPolicyOperatorCompliance(t *testing.T) {
 		wantObjects   int
 	}{
 		{name: "operator pending"},
-		{name: "operator compliant", operatorReady: true, wantObjects: 2},
+		{name: "operator compliant", operatorReady: true, wantObjects: 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			objects := renderMTVPolicyTemplate(t, raw, tc.operatorReady)
@@ -157,9 +158,31 @@ func TestMTVConfigurationPolicyOperatorCompliance(t *testing.T) {
 			if nestedMap(t, objects[0], "objectDefinition")["kind"] != "Namespace" {
 				t.Fatalf("first template should be Namespace, got %#v", objects[0])
 			}
-			fc := nestedMap(t, objects[1], "objectDefinition")
+			leaseRole := nestedMap(t, objects[1], "objectDefinition")
+			if leaseRole["kind"] != "Role" {
+				t.Fatalf("second template should be lease Role, got %#v", leaseRole)
+			}
+			leaseRoleMeta := nestedMap(t, leaseRole, "metadata")
+			if leaseRoleMeta["name"] != "proxy-cclm-ca-exchange-leases" ||
+				leaseRoleMeta["namespace"] != "mtv-integrations" {
+				t.Fatalf("unexpected lease Role metadata: %#v", leaseRoleMeta)
+			}
+			leaseRB := nestedMap(t, objects[2], "objectDefinition")
+			if leaseRB["kind"] != "RoleBinding" {
+				t.Fatalf("third template should be lease RoleBinding, got %#v", leaseRB)
+			}
+			subjects := nestedSlice(t, leaseRB, "subjects")
+			if len(subjects) != 1 {
+				t.Fatalf("expected one RoleBinding subject, got %#v", subjects)
+			}
+			subject := subjects[0].(map[string]interface{})
+			if subject["name"] != "mtv-integrations-manager" ||
+				subject["namespace"] != "open-cluster-management" {
+				t.Fatalf("unexpected RoleBinding subject: %#v", subject)
+			}
+			fc := nestedMap(t, objects[3], "objectDefinition")
 			if fc["kind"] != "ForkliftController" {
-				t.Fatalf("second template should be ForkliftController, got %#v", fc)
+				t.Fatalf("fourth template should be ForkliftController, got %#v", fc)
 			}
 			spec := nestedMap(t, fc, "spec")
 			if spec["feature_ocp_live_migration"] != "true" ||
@@ -174,10 +197,10 @@ func TestMTVConfigurationPolicyOperatorCompliance(t *testing.T) {
 
 func TestMTVConfigurationPolicyPreservesExistingForklift(t *testing.T) {
 	objects := renderMTVPolicyTemplate(t, rawMTVPolicyTemplate(t), true, true)
-	if len(objects) != 2 {
-		t.Fatalf("expected Namespace and ForkliftController identity, got %#v", objects)
+	if len(objects) != 4 {
+		t.Fatalf("expected Namespace, lease RBAC, and ForkliftController, got %#v", objects)
 	}
-	fc := nestedMap(t, objects[1], "objectDefinition")
+	fc := nestedMap(t, objects[3], "objectDefinition")
 	metadata := nestedMap(t, fc, "metadata")
 	if metadata["name"] != "forklift-controller" || metadata["namespace"] != "openshift-mtv" {
 		t.Fatalf("unexpected existing ForkliftController identity: %#v", metadata)

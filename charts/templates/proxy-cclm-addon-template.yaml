@@ -64,7 +64,7 @@ spec:
             - kind: ServiceAccount
               name: klusterlet-work-sa
               namespace: open-cluster-management-agent
-        # Proxy datapath via HyperConverged (HCO v1); HCO propagates to KubeVirt.
+        # Proxy datapath via HyperConverged (HCO v1) on clusters labeled acm/proxy-cclm only.
         - apiVersion: policy.open-cluster-management.io/v1
           kind: ConfigurationPolicy
           metadata:
