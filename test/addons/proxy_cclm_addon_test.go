@@ -61,39 +61,27 @@ func TestProxyCCLMPlacementUsesProxyLabel(t *testing.T) {
 	}
 }
 
-func TestProxyCCLMManifestConfigUpdateStrategies(t *testing.T) {
+func TestProxyCCLMConfigurationPolicyCreateOnly(t *testing.T) {
 	addon := loadManifest(t, "addons/proxy-cclm-addon/proxy-cclm-addon-template.yaml", nil)
 	configs := nestedSlice(t, addon, "spec", "agentSpec", "manifestConfigs")
-	want := []struct {
-		id       map[string]interface{}
-		strategy string
-	}{
+	want := []map[string]interface{}{
 		{
-			id: map[string]interface{}{
-				"group":     "policy.open-cluster-management.io",
-				"resource":  "configurationpolicies",
-				"name":      "proxy-cclm-kubevirt-config",
-				"namespace": "open-cluster-management-policies",
-			},
-			strategy: "Update",
+			"group":     "policy.open-cluster-management.io",
+			"resource":  "configurationpolicies",
+			"name":      "proxy-cclm-kubevirt-config",
+			"namespace": "open-cluster-management-policies",
 		},
 		{
-			id: map[string]interface{}{
-				"group":     "",
-				"resource":  "services",
-				"name":      "virt-synchronization-controller",
-				"namespace": "openshift-cnv",
-			},
-			strategy: "CreateOnly",
+			"group":     "",
+			"resource":  "services",
+			"name":      "virt-synchronization-controller",
+			"namespace": "openshift-cnv",
 		},
 		{
-			id: map[string]interface{}{
-				"group":     "route.openshift.io",
-				"resource":  "routes",
-				"name":      "virt-synchronization-endpoint",
-				"namespace": "openshift-cnv",
-			},
-			strategy: "CreateOnly",
+			"group":     "route.openshift.io",
+			"resource":  "routes",
+			"name":      "virt-synchronization-endpoint",
+			"namespace": "openshift-cnv",
 		},
 	}
 	if len(configs) != len(want) {
@@ -102,14 +90,14 @@ func TestProxyCCLMManifestConfigUpdateStrategies(t *testing.T) {
 	for i, w := range want {
 		cfg := configs[i].(map[string]interface{})
 		id := nestedMap(t, cfg, "resourceIdentifier")
-		for k, v := range w.id {
+		for k, v := range w {
 			if id[k] != v {
 				t.Fatalf("manifestConfig[%d] resourceIdentifier[%s]: got %#v want %#v", i, k, id[k], v)
 			}
 		}
 		strategy := nestedMap(t, cfg, "updateStrategy")
-		if strategy["type"] != w.strategy {
-			t.Fatalf("manifestConfig[%d]: expected %s update strategy, got %#v", i, w.strategy, strategy)
+		if strategy["type"] != "CreateOnly" {
+			t.Fatalf("manifestConfig[%d]: expected CreateOnly update strategy, got %#v", i, strategy)
 		}
 	}
 }

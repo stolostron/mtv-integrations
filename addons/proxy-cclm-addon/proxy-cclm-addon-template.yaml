@@ -11,10 +11,8 @@ spec:
           resource: configurationpolicies
           name: proxy-cclm-kubevirt-config
           namespace: open-cluster-management-policies
-        # Update (not CreateOnly) so addon upgrades replace the legacy KubeVirt
-        # object-template with HyperConverged on spokes that already have this policy.
         updateStrategy:
-          type: Update
+          type: CreateOnly
       - resourceIdentifier:
           group: ""
           resource: services
