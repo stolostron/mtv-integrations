@@ -17,6 +17,8 @@ package addons_test
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -28,11 +30,15 @@ import (
 
 const mtvOperatorPolicyName = "mtv-operator"
 
+// mtvManagerNamespaceExpr is the Helm subject namespace. default keeps
+// open-cluster-management when global.namespace is empty.
+const mtvManagerNamespaceExpr = `'{{ default "open-cluster-management" .Values.global.namespace }}'`
+
 func mtvChartReplacements() map[string]string {
 	return map[string]string{
-		"{{ `{{CLUSTER_NAME}}` }}":          "{{CLUSTER_NAME}}",
-		"{{`{{MTV_TEMPLATE_START}}`}}":      "{{MTV_TEMPLATE_START}}",
-		"{{ .Values.global.namespace }}":    "open-cluster-management",
+		"{{ `{{CLUSTER_NAME}}` }}":     "{{CLUSTER_NAME}}",
+		"{{`{{MTV_TEMPLATE_START}}`}}": "{{MTV_TEMPLATE_START}}",
+		mtvManagerNamespaceExpr:        "open-cluster-management",
 	}
 }
 
@@ -42,7 +48,7 @@ func TestMTVAddonConfigurationPolicyCreatesForklift(t *testing.T) {
 		path         string
 		replacements map[string]string
 	}{
-		{name: "standalone", path: "addons/mtv-addon/mtv-addon-template.yaml"},
+		{name: "standalone", path: "addons/mtv-addon/mtv-addon-template.yaml", replacements: mtvChartReplacements()},
 		{name: "chart", path: "charts/templates/mtv-addon-template.yaml", replacements: mtvChartReplacements()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -99,8 +105,9 @@ func TestMTVAddonConfigurationPolicyCreatesForklift(t *testing.T) {
 }
 
 func TestMTVAddonConfigurationMatchesHelmChart(t *testing.T) {
-	standalone := loadManifest(t, "addons/mtv-addon/mtv-addon-template.yaml", nil)
-	chart := loadManifest(t, "charts/templates/mtv-addon-template.yaml", mtvChartReplacements())
+	repl := mtvChartReplacements()
+	standalone := loadManifest(t, "addons/mtv-addon/mtv-addon-template.yaml", repl)
+	chart := loadManifest(t, "charts/templates/mtv-addon-template.yaml", repl)
 	if !reflect.DeepEqual(addonConfigurationPolicy(t, standalone), addonConfigurationPolicy(t, chart)) {
 		t.Fatal("standalone and Helm MTV ConfigurationPolicies have diverged")
 	}
@@ -112,7 +119,7 @@ func TestMTVAddonWorkAgentsCanCreatePolicies(t *testing.T) {
 		path         string
 		replacements map[string]string
 	}{
-		{name: "standalone", path: "addons/mtv-addon/mtv-addon-template.yaml"},
+		{name: "standalone", path: "addons/mtv-addon/mtv-addon-template.yaml", replacements: mtvChartReplacements()},
 		{name: "chart", path: "charts/templates/mtv-addon-template.yaml", replacements: mtvChartReplacements()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -135,6 +142,31 @@ func TestMTVAddonTemplateDelimiterConfig(t *testing.T) {
 		"mtv-operator-template-values",
 		"MTV delimiter config must preserve the AddOnTemplate namespace",
 	)
+}
+
+func TestMTVLeaseRoleBindingSubjectUsesGlobalNamespace(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join(repoRoot(), "charts/templates/mtv-addon-template.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(source), "namespace: "+mtvManagerNamespaceExpr) {
+		t.Fatal("lease RoleBinding subject must default global.namespace to open-cluster-management")
+	}
+	chart := loadManifest(t, "charts/templates/mtv-addon-template.yaml", mtvChartReplacements())
+	configCP := addonConfigurationPolicy(t, chart)
+	raw := nestedMap(t, configCP, "spec")["object-templates-raw"].(string)
+	if !strings.Contains(raw, "namespace: open-cluster-management") {
+		t.Fatal("lease RoleBinding subject must render to default hub namespace")
+	}
+	custom := loadManifest(t, "charts/templates/mtv-addon-template.yaml", map[string]string{
+		"{{ `{{CLUSTER_NAME}}` }}":     "{{CLUSTER_NAME}}",
+		"{{`{{MTV_TEMPLATE_START}}`}}": "{{MTV_TEMPLATE_START}}",
+		mtvManagerNamespaceExpr:        "custom-hub",
+	})
+	customRaw := nestedMap(t, addonConfigurationPolicy(t, custom), "spec")["object-templates-raw"].(string)
+	if !strings.Contains(customRaw, "namespace: custom-hub") {
+		t.Fatalf("expected custom-hub in RoleBinding subject, got fragment: %s", customRaw[len(customRaw)-200:])
+	}
 }
 
 func TestMTVConfigurationPolicyOperatorCompliance(t *testing.T) {
@@ -212,7 +244,7 @@ func TestMTVConfigurationPolicyPreservesExistingForklift(t *testing.T) {
 
 func rawMTVPolicyTemplate(t *testing.T) string {
 	t.Helper()
-	addon := loadManifest(t, "addons/mtv-addon/mtv-addon-template.yaml", nil)
+	addon := loadManifest(t, "addons/mtv-addon/mtv-addon-template.yaml", mtvChartReplacements())
 	policy := addonConfigurationPolicy(t, addon)
 	spec := nestedMap(t, policy, "spec")
 	if nestedMap(t, spec, "evaluationInterval")["compliant"] != "1m" {
