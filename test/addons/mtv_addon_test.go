@@ -30,9 +30,9 @@ const mtvOperatorPolicyName = "mtv-operator"
 
 func mtvChartReplacements() map[string]string {
 	return map[string]string{
-		"{{ `{{CLUSTER_NAME}}` }}":          "{{CLUSTER_NAME}}",
-		"{{`{{MTV_TEMPLATE_START}}`}}":      "{{MTV_TEMPLATE_START}}",
-		"{{ .Values.global.namespace }}":    "open-cluster-management",
+		"{{ `{{CLUSTER_NAME}}` }}":       "{{CLUSTER_NAME}}",
+		"{{`{{MTV_TEMPLATE_START}}`}}":   "{{MTV_TEMPLATE_START}}",
+		"{{ .Values.global.namespace }}": "open-cluster-management",
 	}
 }
 
@@ -135,6 +135,27 @@ func TestMTVAddonTemplateDelimiterConfig(t *testing.T) {
 		"mtv-operator-template-values",
 		"MTV delimiter config must preserve the AddOnTemplate namespace",
 	)
+}
+
+func TestMTVLeaseRoleBindingSubjectUsesGlobalNamespace(t *testing.T) {
+	chart := loadManifest(t, "charts/templates/mtv-addon-template.yaml", mtvChartReplacements())
+	configCP := addonConfigurationPolicy(t, chart)
+	raw := nestedMap(t, configCP, "spec")["object-templates-raw"].(string)
+	if !strings.Contains(raw, "namespace: open-cluster-management") {
+		t.Fatal("lease RoleBinding subject must render from .Values.global.namespace")
+	}
+	if strings.Contains(raw, ".Values.global.namespace") {
+		t.Fatal("chart RoleBinding subject should be helm-rendered, not contain literal Values reference")
+	}
+	custom := loadManifest(t, "charts/templates/mtv-addon-template.yaml", map[string]string{
+		"{{ `{{CLUSTER_NAME}}` }}":       "{{CLUSTER_NAME}}",
+		"{{`{{MTV_TEMPLATE_START}}`}}":   "{{MTV_TEMPLATE_START}}",
+		"{{ .Values.global.namespace }}": "custom-hub",
+	})
+	customRaw := nestedMap(t, addonConfigurationPolicy(t, custom), "spec")["object-templates-raw"].(string)
+	if !strings.Contains(customRaw, "namespace: custom-hub") {
+		t.Fatalf("expected custom-hub in RoleBinding subject, got fragment: %s", customRaw[len(customRaw)-200:])
+	}
 }
 
 func TestMTVConfigurationPolicyOperatorCompliance(t *testing.T) {
