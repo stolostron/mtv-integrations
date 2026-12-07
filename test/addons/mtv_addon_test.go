@@ -30,11 +30,15 @@ import (
 
 const mtvOperatorPolicyName = "mtv-operator"
 
+// mtvManagerNamespaceExpr is the Helm subject namespace. default keeps
+// open-cluster-management when global.namespace is empty.
+const mtvManagerNamespaceExpr = `'{{ default "open-cluster-management" .Values.global.namespace }}'`
+
 func mtvChartReplacements() map[string]string {
 	return map[string]string{
-		"{{ `{{CLUSTER_NAME}}` }}":       "{{CLUSTER_NAME}}",
-		"{{`{{MTV_TEMPLATE_START}}`}}":   "{{MTV_TEMPLATE_START}}",
-		"{{ .Values.global.namespace }}": "open-cluster-management",
+		"{{ `{{CLUSTER_NAME}}` }}":     "{{CLUSTER_NAME}}",
+		"{{`{{MTV_TEMPLATE_START}}`}}": "{{MTV_TEMPLATE_START}}",
+		mtvManagerNamespaceExpr:        "open-cluster-management",
 	}
 }
 
@@ -145,8 +149,8 @@ func TestMTVLeaseRoleBindingSubjectUsesGlobalNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(source), "namespace: {{ .Values.global.namespace }}") {
-		t.Fatal("lease RoleBinding subject must use .Values.global.namespace in chart template")
+	if !strings.Contains(string(source), "namespace: "+mtvManagerNamespaceExpr) {
+		t.Fatal("lease RoleBinding subject must default global.namespace to open-cluster-management")
 	}
 	chart := loadManifest(t, "charts/templates/mtv-addon-template.yaml", mtvChartReplacements())
 	configCP := addonConfigurationPolicy(t, chart)
@@ -155,9 +159,9 @@ func TestMTVLeaseRoleBindingSubjectUsesGlobalNamespace(t *testing.T) {
 		t.Fatal("lease RoleBinding subject must render to default hub namespace")
 	}
 	custom := loadManifest(t, "charts/templates/mtv-addon-template.yaml", map[string]string{
-		"{{ `{{CLUSTER_NAME}}` }}":       "{{CLUSTER_NAME}}",
-		"{{`{{MTV_TEMPLATE_START}}`}}":   "{{MTV_TEMPLATE_START}}",
-		"{{ .Values.global.namespace }}": "custom-hub",
+		"{{ `{{CLUSTER_NAME}}` }}":     "{{CLUSTER_NAME}}",
+		"{{`{{MTV_TEMPLATE_START}}`}}": "{{MTV_TEMPLATE_START}}",
+		mtvManagerNamespaceExpr:        "custom-hub",
 	})
 	customRaw := nestedMap(t, addonConfigurationPolicy(t, custom), "spec")["object-templates-raw"].(string)
 	if !strings.Contains(customRaw, "namespace: custom-hub") {

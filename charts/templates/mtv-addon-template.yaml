@@ -140,7 +140,7 @@ spec:
                   subjects:
                     - kind: ServiceAccount
                       name: mtv-integrations-manager
-                      namespace: {{ .Values.global.namespace }}
+                      namespace: '{{ default "open-cluster-management" .Values.global.namespace }}'
               - complianceType: musthave
                 objectDefinition:
                   apiVersion: forklift.konveyor.io/v1beta1
