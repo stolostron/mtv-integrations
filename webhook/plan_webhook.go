@@ -35,6 +35,11 @@ const (
 	// Standard Kubernetes rejects ':' in metadata.name,
 	// so local e2e uses DNS-safe names via this env; production leaves it unset.
 	envUserPermissionNames = "MTV_USERPERMISSION_NAMES"
+
+	// credentialIDExtraKey identifies the credential that authenticated the request.
+	// It is an audit id, not an authorization input, and its per-token values cannot
+	// be granted to the webhook.
+	credentialIDExtraKey = "authentication.kubernetes.io/credential-id"
 )
 
 var userPermissionGVR = schema.GroupVersionResource{
@@ -107,26 +112,88 @@ func impersonatedConfig(base rest.Config, userInfo authenticationv1.UserInfo) *r
 	cfg := base
 	cfg.Impersonate = rest.ImpersonationConfig{
 		UserName: userInfo.Username,
-		Groups:   userInfo.Groups,
-		UID:      userInfo.UID,
-		Extra:    copyExtra(userInfo.Extra),
+		Groups:   impersonatableGroups(userInfo.Username, userInfo.Groups),
+		Extra:    impersonatableExtra(userInfo.Username, userInfo.Extra),
 	}
 	return &cfg
 }
 
-// copyExtra converts UserInfo.Extra (map[string]authenticationv1.ExtraValue) into the
-// map[string][]string shape rest.ImpersonationConfig.Extra expects. Dropping Extra would let the
-// downstream authorization check see an incomplete requester identity, so every key/value is
-// carried over; slices are copied so the result never shares backing storage with the request.
-func copyExtra(extra map[string]authenticationv1.ExtraValue) map[string][]string {
-	if len(extra) == 0 {
+// impersonatableExtra returns the requester extras the UserPermission check must keep.
+//
+// Service-account impersonation accepts only the username, so those callers get no extras.
+// credential-id is dropped because it does not affect authorization and its values cannot
+// be granted ahead of time.
+//
+// Every other extra is copied. OpenShift stores an OAuth token's scopes in
+// scopes.authorization.openshift.io. That key is not a domain-prefixed path, so constrained
+// user-info impersonation rejects it and the API server authorizes it with legacy
+// impersonation. The ClusterRole grants impersonate on userextras for that reason. Dropping
+// the key instead authorizes the UserPermission GET as the user's full identity. Values are
+// copied so the admission request's backing storage is never shared with client-go.
+func impersonatableExtra(username string, extra map[string]authenticationv1.ExtraValue) map[string][]string {
+	if isServiceAccountUsername(username) || len(extra) == 0 {
 		return nil
 	}
+
 	out := make(map[string][]string, len(extra))
-	for k, v := range extra {
-		out[k] = append([]string(nil), v...)
+	for key, values := range extra {
+		if key == "" || key == credentialIDExtraKey || len(values) == 0 {
+			continue
+		}
+		copied := make([]string, 0, len(values))
+		for _, value := range values {
+			if value == "" {
+				continue
+			}
+			copied = append(copied, value)
+		}
+		if len(copied) == 0 {
+			continue
+		}
+		out[key] = copied
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
+}
+
+// impersonatableGroups returns only the groups needed for authorization and accepted by
+// constrained impersonation.
+//
+// Kubernetes 1.36+ rejects forwarding groups for service-account usernames because a service
+// account's group membership is derived by the API server. It also unconditionally rejects
+// system:masters. system:authenticated and system:unauthenticated are similarly unnecessary:
+// the API server adds the appropriate identity group after validating the impersonated username.
+// Dropping these system groups keeps authorization working without granting the webhook broad
+// permission to impersonate reserved identities.
+//
+// Non-system groups are retained because UserPermission bindings can be granted through group
+// membership. The slice is copied so the admission request's backing storage is never exposed to
+// client-go.
+func impersonatableGroups(username string, groups []string) []string {
+	if isServiceAccountUsername(username) {
+		return nil
+	}
+
+	var out []string
+	for _, group := range groups {
+		switch group {
+		case "system:masters", "system:authenticated", "system:unauthenticated", "":
+			continue
+		}
+		out = append(out, group)
+	}
+	return out
+}
+
+func isServiceAccountUsername(username string) bool {
+	parts := strings.Split(username, ":")
+	return len(parts) == 4 &&
+		parts[0] == "system" &&
+		parts[1] == "serviceaccount" &&
+		parts[2] != "" &&
+		parts[3] != ""
 }
 
 func rawToPlan(rawExt runtime.RawExtension) (*v1beta1.Plan, error) {

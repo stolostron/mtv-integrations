@@ -296,32 +296,36 @@ func TestImpersonatedConfig_ConcurrentRequestsDoNotRace(t *testing.T) {
 			defer wg.Done()
 			user := fmt.Sprintf("user-%d", i)
 			group := fmt.Sprintf("group-%d", i)
-			uid := fmt.Sprintf("uid-%d", i)
-			extraKey := fmt.Sprintf("extra-%d", i)
-			extraVal := fmt.Sprintf("val-%d", i)
+			scope := fmt.Sprintf("user:full-%d", i)
 			cfg := impersonatedConfig(base, authenticationv1.UserInfo{
 				Username: user,
 				Groups:   []string{group},
-				UID:      uid,
-				Extra:    map[string]authenticationv1.ExtraValue{extraKey: {extraVal}},
+				UID:      fmt.Sprintf("uid-%d", i),
+				Extra: map[string]authenticationv1.ExtraValue{
+					"scopes.authorization.openshift.io":          {scope},
+					"authentication.kubernetes.io/credential-id": {fmt.Sprintf("cred-%d", i)},
+				},
 			})
+			gotScope := cfg.Impersonate.Extra["scopes.authorization.openshift.io"]
+			_, gotCredentialID := cfg.Impersonate.Extra["authentication.kubernetes.io/credential-id"]
 			switch {
 			case cfg.Impersonate.UserName != user:
 				errs[i] = fmt.Errorf("goroutine %d: got impersonated user %q, want %q", i, cfg.Impersonate.UserName, user)
 			case len(cfg.Impersonate.Groups) != 1 || cfg.Impersonate.Groups[0] != group:
 				errs[i] = fmt.Errorf("goroutine %d: got groups %v, want [%q]", i, cfg.Impersonate.Groups, group)
-			case cfg.Impersonate.UID != uid:
-				errs[i] = fmt.Errorf("goroutine %d: got UID %q, want %q", i, cfg.Impersonate.UID, uid)
-			case len(cfg.Impersonate.Extra[extraKey]) != 1 || cfg.Impersonate.Extra[extraKey][0] != extraVal:
-				errs[i] = fmt.Errorf("goroutine %d: got impersonated extra %v, want {%q: [%q]}",
-					i, cfg.Impersonate.Extra, extraKey, extraVal)
+			case cfg.Impersonate.UID != "":
+				errs[i] = fmt.Errorf("goroutine %d: got UID %q, want it omitted", i, cfg.Impersonate.UID)
+			case len(gotScope) != 1 || gotScope[0] != scope || len(cfg.Impersonate.Extra) != 1:
+				errs[i] = fmt.Errorf("goroutine %d: got impersonated extra %v, want scope %q", i, cfg.Impersonate.Extra, scope)
+			case gotCredentialID:
+				errs[i] = fmt.Errorf("goroutine %d: credential-id must be omitted", i)
 			}
 		}(i)
 	}
 	wg.Wait()
 
 	for i, err := range errs {
-		assert.NoError(t, err, "request %d must retain its own impersonated identity, including Groups, UID, and Extra", i)
+		assert.NoError(t, err, "request %d must retain its own impersonated identity", i)
 	}
 
 	// The base config read by every goroutine above must remain untouched: per-request
@@ -330,32 +334,59 @@ func TestImpersonatedConfig_ConcurrentRequestsDoNotRace(t *testing.T) {
 		"the shared base configuration must remain unchanged by any per-request impersonation copy")
 }
 
-func TestCopyExtra(t *testing.T) {
+func TestImpersonatedConfig_DropsConstrainedImpersonationUnsupportedIdentityFields(t *testing.T) {
 	t.Parallel()
+	base := rest.Config{Host: "https://hub.example.com"}
 
-	t.Run("nil input returns nil", func(t *testing.T) {
+	t.Run("drops credential id but keeps authorization extras", func(t *testing.T) {
 		t.Parallel()
-		assert.Nil(t, copyExtra(nil), "nil Extra input must remain nil")
+		scopes := authenticationv1.ExtraValue{"user:full"}
+		cfg := impersonatedConfig(base, authenticationv1.UserInfo{
+			Username: "system:admin",
+			Groups:   []string{"system:masters", "system:authenticated"},
+			UID:      "uid",
+			Extra: map[string]authenticationv1.ExtraValue{
+				"scopes.authorization.openshift.io":          scopes,
+				"authentication.kubernetes.io/credential-id": {"value"},
+				"":      {"ignored"},
+				"empty": {},
+				"blank": {""},
+			},
+		})
+		assert.Equal(t, "system:admin", cfg.Impersonate.UserName)
+		assert.Empty(t, cfg.Impersonate.Groups)
+		assert.Empty(t, cfg.Impersonate.UID)
+		assert.Equal(t, map[string][]string{
+			"scopes.authorization.openshift.io": {"user:full"},
+		}, cfg.Impersonate.Extra)
+		cfg.Impersonate.Extra["scopes.authorization.openshift.io"][0] = "changed"
+		assert.Equal(t, authenticationv1.ExtraValue{"user:full"}, scopes)
 	})
 
-	t.Run("empty input returns nil", func(t *testing.T) {
+	t.Run("omits groups and extras for a service account", func(t *testing.T) {
 		t.Parallel()
-		assert.Nil(t, copyExtra(map[string]authenticationv1.ExtraValue{}), "empty Extra input must return nil")
+		cfg := impersonatedConfig(base, authenticationv1.UserInfo{
+			Username: "system:serviceaccount:mtv-integrations:cclm-plan-runner",
+			Groups:   []string{"system:serviceaccounts:mtv-integrations", "system:authenticated"},
+			UID:      "uid",
+			Extra: map[string]authenticationv1.ExtraValue{
+				"scopes.authorization.openshift.io":          {"user:full"},
+				"authentication.kubernetes.io/credential-id": {"value"},
+			},
+		})
+		assert.Equal(t, "system:serviceaccount:mtv-integrations:cclm-plan-runner", cfg.Impersonate.UserName)
+		assert.Empty(t, cfg.Impersonate.Groups)
+		assert.Empty(t, cfg.Impersonate.UID)
+		assert.Empty(t, cfg.Impersonate.Extra)
 	})
 
-	t.Run("copies keys and values without sharing backing storage", func(t *testing.T) {
+	t.Run("retains authorization groups that are not reserved", func(t *testing.T) {
 		t.Parallel()
-		src := map[string]authenticationv1.ExtraValue{
-			"scopes": {"read", "write"},
-		}
-		got := copyExtra(src)
-		require.Equal(t, map[string][]string{"scopes": {"read", "write"}}, got,
-			"copyExtra must preserve Extra keys and values")
-
-		// Mutating the copy must not affect the source ExtraValue slice.
-		got["scopes"][0] = "mutated"
-		assert.Equal(t, authenticationv1.ExtraValue{"read", "write"}, src["scopes"],
-			"mutating the copied values must not change the source")
+		cfg := impersonatedConfig(base, authenticationv1.UserInfo{
+			Username: "kube:admin",
+			Groups:   []string{"system:cluster-admins", "migration-admins", "system:authenticated"},
+		})
+		assert.Equal(t, []string{"system:cluster-admins", "migration-admins"}, cfg.Impersonate.Groups)
 	})
 }
 
