@@ -35,6 +35,11 @@ const (
 	// Standard Kubernetes rejects ':' in metadata.name,
 	// so local e2e uses DNS-safe names via this env; production leaves it unset.
 	envUserPermissionNames = "MTV_USERPERMISSION_NAMES"
+
+	// credentialIDExtraKey identifies the credential that authenticated the request.
+	// It is an audit id, not an authorization input, and its per-token values cannot
+	// be granted to the webhook.
+	credentialIDExtraKey = "authentication.kubernetes.io/credential-id"
 )
 
 var userPermissionGVR = schema.GroupVersionResource{
@@ -108,8 +113,49 @@ func impersonatedConfig(base rest.Config, userInfo authenticationv1.UserInfo) *r
 	cfg.Impersonate = rest.ImpersonationConfig{
 		UserName: userInfo.Username,
 		Groups:   impersonatableGroups(userInfo.Username, userInfo.Groups),
+		Extra:    impersonatableExtra(userInfo.Username, userInfo.Extra),
 	}
 	return &cfg
+}
+
+// impersonatableExtra returns the requester extras the UserPermission check must keep.
+//
+// Service-account impersonation accepts only the username, so those callers get no extras.
+// credential-id is dropped because it does not affect authorization and its values cannot
+// be granted ahead of time.
+//
+// Every other extra is copied. OpenShift stores an OAuth token's scopes in
+// scopes.authorization.openshift.io. That key is not a domain-prefixed path, so constrained
+// user-info impersonation rejects it and the API server authorizes it with legacy
+// impersonation. The ClusterRole grants impersonate on userextras for that reason. Dropping
+// the key instead authorizes the UserPermission GET as the user's full identity. Values are
+// copied so the admission request's backing storage is never shared with client-go.
+func impersonatableExtra(username string, extra map[string]authenticationv1.ExtraValue) map[string][]string {
+	if isServiceAccountUsername(username) || len(extra) == 0 {
+		return nil
+	}
+
+	out := make(map[string][]string, len(extra))
+	for key, values := range extra {
+		if key == "" || key == credentialIDExtraKey || len(values) == 0 {
+			continue
+		}
+		copied := make([]string, 0, len(values))
+		for _, value := range values {
+			if value == "" {
+				continue
+			}
+			copied = append(copied, value)
+		}
+		if len(copied) == 0 {
+			continue
+		}
+		out[key] = copied
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // impersonatableGroups returns only the groups needed for authorization and accepted by

@@ -128,6 +128,13 @@ rules:
 - apiGroups:
   - authentication.k8s.io
   resources:
+  - userextras/*
+  verbs:
+  - impersonate
+  - impersonate:user-info
+- apiGroups:
+  - authentication.k8s.io
+  resources:
   - uids
   verbs:
   - impersonate
