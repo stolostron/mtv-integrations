@@ -77,11 +77,11 @@ var _ = Describe("ManagedCluster cleanup", Ordered, func() {
 		return dynamicClientHub.Resource(gvr).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 	}
 
-	resourceExists := func(gvr schema.GroupVersionResource, namespace, name string) {
+	resourceExists := func(gvr schema.GroupVersionResource, namespace string) {
 		Eventually(func() error {
-			_, err := resourceGet(GinkgoT().Context(), gvr, namespace, name)
+			_, err := resourceGet(GinkgoT().Context(), gvr, namespace, clusterMTV)
 			return err
-		}, assertTimeout).Should(Succeed(), "%s expected %s/%s to exist", gvr.Resource, namespace, name)
+		}, assertTimeout).Should(Succeed(), "%s expected %s/%s to exist", gvr.Resource, namespace, clusterMTV)
 	}
 
 	resourceGone := func(gvr schema.GroupVersionResource, namespace, name string) {
@@ -176,10 +176,10 @@ var _ = Describe("ManagedCluster cleanup", Ordered, func() {
 	}
 
 	waitForResourcesExist := func() {
-		resourceExists(ClusterPermissionsGVR, clusterName, clusterMTV)
-		resourceExists(ManagedServiceAccountsGVR, clusterName, clusterMTV)
-		resourceExists(ProviderSecretGVR, mtvIntegrationsNs, clusterMTV)
-		resourceExists(ProvidersGVR, mtvIntegrationsNs, clusterMTV)
+		resourceExists(ClusterPermissionsGVR, clusterName)
+		resourceExists(ManagedServiceAccountsGVR, clusterName)
+		resourceExists(ProviderSecretGVR, mtvIntegrationsNs)
+		resourceExists(ProvidersGVR, mtvIntegrationsNs)
 	}
 
 	ensureBaseline := func() {
@@ -236,10 +236,10 @@ var _ = Describe("ManagedCluster cleanup", Ordered, func() {
 	}
 
 	assertResourcesExist := func() {
-		resourceExists(ClusterPermissionsGVR, clusterName, clusterMTV)
-		resourceExists(ManagedServiceAccountsGVR, clusterName, clusterMTV)
-		resourceExists(ProviderSecretGVR, mtvIntegrationsNs, clusterMTV)
-		resourceExists(ProvidersGVR, mtvIntegrationsNs, clusterMTV)
+		resourceExists(ClusterPermissionsGVR, clusterName)
+		resourceExists(ManagedServiceAccountsGVR, clusterName)
+		resourceExists(ProviderSecretGVR, mtvIntegrationsNs)
+		resourceExists(ProvidersGVR, mtvIntegrationsNs)
 	}
 
 	It("Should delete MTV resources when the label is removed", func() {
