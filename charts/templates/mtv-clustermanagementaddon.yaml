@@ -12,8 +12,27 @@ spec:
     - group: addon.open-cluster-management.io
       resource: addontemplates
       name: mtv-operator
+    - group: addon.open-cluster-management.io
+      resource: addondeploymentconfigs
+      name: mtv-operator-template-values
+      namespace: {{ .Values.global.namespace }}
   installStrategy:
     type: Placements
     placements:
     - name: openshift-mtv
       namespace: {{ .Values.global.namespace }}
+---
+# Supplies the opening delimiter used by the managed ConfigurationPolicy's
+# Go template after AddOnTemplate rendering.
+apiVersion: addon.open-cluster-management.io/v1alpha1
+kind: AddOnDeploymentConfig
+metadata:
+  name: mtv-operator-template-values
+  namespace: {{ .Values.global.namespace }}
+spec:
+  # Preserve the namespace declared by the AddOnTemplate instead of using the
+  # addon manager default open-cluster-management-agent-addon namespace.
+  agentInstallNamespace: ""
+  customizedVariables:
+    - name: MTV_TEMPLATE_START
+      value: '{{`{{ print "{" "{" }}`}}'
