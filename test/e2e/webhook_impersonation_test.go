@@ -4,6 +4,7 @@
 package e2e
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -43,10 +44,18 @@ var _ = Describe("Webhook impersonation extras", Label("webhook", "webhook-imper
 
 		targetCluster    string
 		impersonatedUser string
+
+		createdNamespace bool
+
+		originalUserPermissionNames *string
+
+		controllerUserPermissionNames func(context.Context) *string
 	)
 
 	BeforeAll(func() {
 		ctx := GinkgoT().Context()
+
+		originalUserPermissionNames = controllerUserPermissionNames(ctx)
 
 		By("Creating the Plan namespace")
 		_, err := clientHubAdmin.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{})
@@ -57,6 +66,7 @@ var _ = Describe("Webhook impersonation extras", Label("webhook", "webhook-imper
 				metav1.CreateOptions{},
 			)
 			Expect(createErr).NotTo(HaveOccurred(), "failed to create namespace %s", ns)
+			createdNamespace = true
 		} else {
 			Expect(err).NotTo(HaveOccurred(), "failed to check namespace %s", ns)
 		}
@@ -128,8 +138,58 @@ var _ = Describe("Webhook impersonation extras", Label("webhook", "webhook-imper
 		if targetCluster == "managed1" {
 			utils.Kubectl("delete", "-f", userPermissionsPath, "--ignore-not-found")
 		}
-		utils.Kubectl("delete", "ns", ns, "--ignore-not-found")
+		if createdNamespace {
+			utils.Kubectl("delete", "ns", ns, "--ignore-not-found")
+		}
+
+		By("Restoring the controller UserPermission environment")
+		if originalUserPermissionNames == nil {
+			utils.Kubectl(
+				"set",
+				"env",
+				"deployment/mtv-integrations-controller",
+				"-n",
+				"open-cluster-management",
+				"MTV_USERPERMISSION_NAMES-",
+				"--overwrite",
+			)
+		} else {
+			utils.Kubectl(
+				"set",
+				"env",
+				"deployment/mtv-integrations-controller",
+				"-n",
+				"open-cluster-management",
+				fmt.Sprintf("MTV_USERPERMISSION_NAMES=%s", *originalUserPermissionNames),
+				"--overwrite",
+			)
+		}
+		utils.Kubectl(
+			"rollout",
+			"status",
+			"deployment/mtv-integrations-controller",
+			"-n",
+			"open-cluster-management",
+			"--timeout=120s",
+		)
 	})
+
+	controllerUserPermissionNames = func(ctx context.Context) *string {
+		deployment, err := clientHubAdmin.AppsV1().Deployments("open-cluster-management").
+			Get(ctx, "mtv-integrations-controller", metav1.GetOptions{})
+		Expect(err).NotTo(HaveOccurred(), "failed to get the MTV controller deployment")
+
+		for _, container := range deployment.Spec.Template.Spec.Containers {
+			for _, env := range container.Env {
+				if env.Name == "MTV_USERPERMISSION_NAMES" {
+					value := env.Value
+					return &value
+				}
+			}
+		}
+
+		return nil
+	}
 
 	loadPlan := func(path, name string) *unstructured.Unstructured {
 		data, err := os.ReadFile(path)
