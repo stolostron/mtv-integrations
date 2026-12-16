@@ -253,12 +253,17 @@ create-user:
 	openssl req -new -key user1.key -out user1.csr -subj "/CN=user1/O=tenant1"
 	openssl x509 -req -in user1.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out user1.crt -days 360
 
+.PHONY: add-user
 add-user:
 	yq -i '.clusters[0].cluster.certificate-authority-data = "$(shell base64 -w 0 < ca.crt)"' kubeconfig_e2e
 	yq -i '.contexts[0].context.user = "$(USER_TEST)"' kubeconfig_e2e
 	yq -i '.contexts[0].name = "$(CONTEXT_NAME)"' kubeconfig_e2e
 	yq -i '.current-context = "$(CONTEXT_NAME)"' kubeconfig_e2e
 	yq -i '.users += [{"name": "$(USER_TEST)", "user": {"client-certificate-data": "$(shell base64 -w 0 < user1.crt)", "client-key-data": "$(shell base64 -w 0 < user1.key)"}}]' kubeconfig_e2e
+
+.PHONY: admin-kubeconfig
+admin-kubeconfig:
+	kind get kubeconfig --name $(KIND_NAME) > kubeconfig_e2e_admin
 
 cert-manager:
 	@echo Installing cert-manager
@@ -281,11 +286,11 @@ install-resources: _validate-refs
 kind-load-image: docker-build
 	kind load image-archive <($(CONTAINER_TOOL) save $(IMG)) --name $(KIND_NAME)
 
-prepare-e2e-test: kind-create-cluster cert-manager install-resources deploy
+prepare-e2e-test: kind-create-cluster admin-kubeconfig cert-manager install-resources deploy
 	# Overlay Ignore failurePolicy for e2e only (webhook-test keeps Fail from config/webhook_test).
 	$(KUBECTL) apply -f ./test/resources/e2e/plan_webhook_failurepolicy_ignore.yaml
 
-prepare-webhook-test: kind-create-cluster create-user add-user cert-manager kind-load-image install-resources deploy patch-webhook-e2e-userpermission-names
+prepare-webhook-test: kind-create-cluster admin-kubeconfig create-user add-user cert-manager kind-load-image install-resources deploy patch-webhook-e2e-userpermission-names
 
 # kind cannot create UserPermission objects whose names contain ':' (RFC 1123). Point the webhook at DNS-safe mock names.
 .PHONY: patch-webhook-e2e-userpermission-names
@@ -382,4 +387,4 @@ run-advisor-test: e2e-dependencies ## Run migration advisor API e2e tests (requi
 delete-cluster:
 	# Delete the kind cluster
 	-kind delete cluster --name $(KIND_NAME)
-	-rm kubeconfig_e2e ca.crt ca.key user1.crt user1.key user1.csr ca.srl
+	-rm kubeconfig_e2e kubeconfig_e2e_admin ca.crt ca.key user1.crt user1.key user1.csr ca.srl

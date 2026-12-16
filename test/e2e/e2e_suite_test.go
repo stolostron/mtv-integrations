@@ -15,11 +15,19 @@ import (
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-var clientHub kubernetes.Interface
-var dynamicClientHub dynamic.Interface
-var restConfig *rest.Config
+var (
+	clientHub             kubernetes.Interface
+	dynamicClientHub      dynamic.Interface
+	restConfig            *rest.Config
+	clientHubAdmin        kubernetes.Interface
+	dynamicClientHubAdmin dynamic.Interface
+	restConfigAdmin       *rest.Config
+)
 
-const kubeconfigHub = "../../kubeconfig_e2e"
+const (
+	kubeconfigHub      = "../../kubeconfig_e2e"
+	kubeconfigHubAdmin = "../../kubeconfig_e2e_admin"
+)
 
 func TestE2e(t *testing.T) {
 	RegisterFailHandler(Fail)
@@ -38,5 +46,14 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 
 	dynamicClientHub, err = dynamic.NewForConfig(restConfig)
+	Expect(err).NotTo(HaveOccurred())
+
+	restConfigAdmin, err = clientcmd.BuildConfigFromFlags("", kubeconfigHubAdmin)
+	Expect(err).NotTo(HaveOccurred())
+
+	clientHubAdmin, err = kubernetes.NewForConfig(restConfigAdmin)
+	Expect(err).NotTo(HaveOccurred())
+
+	dynamicClientHubAdmin, err = dynamic.NewForConfig(restConfigAdmin)
 	Expect(err).NotTo(HaveOccurred())
 })
