@@ -35,6 +35,7 @@ tls.crt
 tls.key
 
 kubeconfig_e2e
+kubeconfig_e2e_admin
 mtv_integrations_instrumented
 
 report.json
