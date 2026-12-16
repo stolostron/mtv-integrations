@@ -36,10 +36,11 @@ const (
 	// so local e2e uses DNS-safe names via this env; production leaves it unset.
 	envUserPermissionNames = "MTV_USERPERMISSION_NAMES"
 
-	// credentialIDExtraKey identifies the credential that authenticated the request.
-	// It is an audit id, not an authorization input, and its per-token values cannot
-	// be granted to the webhook.
-	credentialIDExtraKey = "authentication.kubernetes.io/credential-id"
+	// scopesExtraKey holds the OpenShift OAuth scopes that can restrict the
+	// impersonated user's authorization. It is the only caller extra forwarded by
+	// this webhook; arbitrary extras would each require an exact, pre-granted
+	// userextras RBAC resource and could make valid requests fail.
+	scopesExtraKey = "scopes.authorization.openshift.io"
 )
 
 var userPermissionGVR = schema.GroupVersionResource{
@@ -121,40 +122,37 @@ func impersonatedConfig(base rest.Config, userInfo authenticationv1.UserInfo) *r
 // impersonatableExtra returns the requester extras the UserPermission check must keep.
 //
 // Service-account impersonation accepts only the username, so those callers get no extras.
-// credential-id is dropped because it does not affect authorization and its values cannot
-// be granted ahead of time.
+// Only OpenShift OAuth scopes are retained. credential-id does not affect authorization, and
+// arbitrary extras cannot be represented by a useful RBAC wildcard: Kubernetes requires an
+// exact impersonate grant for userextras/<key>. Keeping an open set would therefore make the
+// entire impersonated request fail whenever an ungranted extra is present.
 //
-// Every other extra is copied. OpenShift stores an OAuth token's scopes in
-// scopes.authorization.openshift.io. That key is not a domain-prefixed path, so constrained
-// user-info impersonation rejects it and the API server authorizes it with legacy
-// impersonation. The ClusterRole grants impersonate on userextras for that reason. Dropping
-// the key instead authorizes the UserPermission GET as the user's full identity. Values are
-// copied so the admission request's backing storage is never shared with client-go.
+// scopes.authorization.openshift.io is needed so the UserPermission GET is authorized with
+// the same token scopes as the caller. It is not authorized by constrained user-info
+// impersonation, so the ClusterRole grants the legacy impersonate verb on its exact
+// userextras resource. Values are copied so the admission request's backing storage is never
+// shared with client-go.
 func impersonatableExtra(username string, extra map[string]authenticationv1.ExtraValue) map[string][]string {
 	if isServiceAccountUsername(username) || len(extra) == 0 {
 		return nil
 	}
 
-	out := make(map[string][]string, len(extra))
-	for key, values := range extra {
-		if key == "" || key == credentialIDExtraKey || len(values) == 0 {
-			continue
-		}
-		copied := make([]string, 0, len(values))
-		for _, value := range values {
-			if value == "" {
-				continue
-			}
-			copied = append(copied, value)
-		}
-		if len(copied) == 0 {
-			continue
-		}
-		out[key] = copied
-	}
-	if len(out) == 0 {
+	values, ok := extra[scopesExtraKey]
+	if !ok || len(values) == 0 {
 		return nil
 	}
+
+	out := make(map[string][]string, 1)
+	copied := make([]string, 0, len(values))
+	for _, value := range values {
+		if value != "" {
+			copied = append(copied, value)
+		}
+	}
+	if len(copied) == 0 {
+		return nil
+	}
+	out[scopesExtraKey] = copied
 	return out
 }
 

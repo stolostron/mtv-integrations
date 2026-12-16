@@ -338,7 +338,7 @@ func TestImpersonatedConfig_DropsConstrainedImpersonationUnsupportedIdentityFiel
 	t.Parallel()
 	base := rest.Config{Host: "https://hub.example.com"}
 
-	t.Run("drops credential id but keeps authorization extras", func(t *testing.T) {
+	t.Run("keeps only the OAuth scopes extra", func(t *testing.T) {
 		t.Parallel()
 		scopes := authenticationv1.ExtraValue{"user:full"}
 		cfg := impersonatedConfig(base, authenticationv1.UserInfo{
@@ -348,9 +348,10 @@ func TestImpersonatedConfig_DropsConstrainedImpersonationUnsupportedIdentityFiel
 			Extra: map[string]authenticationv1.ExtraValue{
 				"scopes.authorization.openshift.io":          scopes,
 				"authentication.kubernetes.io/credential-id": {"value"},
-				"":      {"ignored"},
-				"empty": {},
-				"blank": {""},
+				"unrelated.example.com/custom":               {"ignored"},
+				"":                                           {"ignored"},
+				"empty":                                      {},
+				"blank":                                      {""},
 			},
 		})
 		assert.Equal(t, "system:admin", cfg.Impersonate.UserName)
