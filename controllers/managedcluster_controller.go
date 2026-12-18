@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/util/retry"
 	clusterv1 "open-cluster-management.io/api/cluster/v1"
 	auth "open-cluster-management.io/managed-serviceaccount/apis/authentication/v1beta1"
 )
@@ -158,7 +159,9 @@ func (r *ManagedClusterReconciler) reconcileActiveCluster(
 	}
 
 	if tokenUpdated {
-		if err := r.nudgeProviderAfterTokenSync(ctx, managedCluster.GetName()); err != nil {
+		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			return r.nudgeProviderAfterTokenSync(ctx, managedCluster.GetName())
+		}); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
