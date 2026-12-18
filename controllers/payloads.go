@@ -16,6 +16,9 @@ const (
 	unstructuredKindKey      = "kind"
 	unstructuredNameKey      = "name"
 	unstructuredNamespaceKey = "namespace"
+
+	forkliftProviderAPIVersion = "forklift.konveyor.io/v1beta1"
+	forkliftProviderKind       = "Provider"
 )
 
 var TokenWaitDuration = 4 * time.Second
@@ -42,8 +45,8 @@ func providerPayload(managedCluster *clusterv1.ManagedCluster) map[string]interf
 	}
 
 	return map[string]interface{}{
-		"apiVersion":        "forklift.konveyor.io/v1beta1",
-		unstructuredKindKey: "Provider",
+		"apiVersion":        forkliftProviderAPIVersion,
+		unstructuredKindKey: forkliftProviderKind,
 		"metadata": map[string]interface{}{
 			unstructuredNameKey:      managedClusterMTV,
 			unstructuredNamespaceKey: MTVIntegrationsNamespace,
