@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -156,8 +157,19 @@ func (r *ManagedClusterReconciler) reconcileActiveCluster(
 	}
 
 	// Handle provider secrets synchronization
-	if err := r.handleProviderSecrets(ctx, managedCluster, managedServiceAccount, managedClusterMTV); err != nil {
+	tokenUpdated, needsRequeue, err := r.handleProviderSecrets(
+		ctx, managedCluster, managedServiceAccount, managedClusterMTV)
+	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if needsRequeue {
+		return ctrl.Result{RequeueAfter: TokenWaitDuration}, nil
+	}
+
+	if tokenUpdated {
+		if err := r.nudgeProviderAfterTokenSync(ctx, managedCluster.GetName()); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	// Reconcile provider resources
@@ -165,7 +177,7 @@ func (r *ManagedClusterReconciler) reconcileActiveCluster(
 		return ctrl.Result{}, err
 	}
 
-	return ctrl.Result{}, nil
+	return ctrl.Result{RequeueAfter: msaTokenResyncInterval}, nil
 }
 
 // ensureFinalizerAndNamespace ensures finalizer is present and MTV namespace exists
@@ -313,7 +325,7 @@ func (r *ManagedClusterReconciler) handleProviderSecrets(
 	managedCluster *clusterv1.ManagedCluster,
 	managedServiceAccount *auth.ManagedServiceAccount,
 	managedClusterMTV string,
-) error {
+) (tokenUpdated bool, needsRequeue bool, err error) {
 	log := log.FromContext(ctx)
 	managedClusterNamespace := managedCluster.Name
 
@@ -321,7 +333,7 @@ func (r *ManagedClusterReconciler) handleProviderSecrets(
 	if managedServiceAccount.Status.TokenSecretRef == nil ||
 		managedServiceAccount.Status.TokenSecretRef.Name == "" {
 		log.Info("ManagedServiceAccount secret is not ready")
-		return nil // Will be handled on next reconcile
+		return false, true, nil
 	}
 
 	// Get source secret from ManagedServiceAccount using correct secret name from TokenSecretRef
@@ -333,11 +345,12 @@ func (r *ManagedClusterReconciler) handleProviderSecrets(
 
 	if err := r.Get(ctx, namespacedName, ogSecret); err != nil {
 		log.Error(err, "Failed to retrieve ManagedServiceAccount secret")
-		return err
+		return false, false, err
 	}
 
 	// Create or update provider secret
-	return r.syncProviderSecret(ctx, managedCluster, ogSecret, managedClusterMTV)
+	updated, syncErr := r.syncProviderSecret(ctx, managedCluster, ogSecret, managedClusterMTV)
+	return updated, false, syncErr
 }
 
 // syncProviderSecret synchronizes the provider secret with ManagedServiceAccount data
@@ -346,7 +359,7 @@ func (r *ManagedClusterReconciler) syncProviderSecret(
 	managedCluster *clusterv1.ManagedCluster,
 	sourceSecret *corev1.Secret,
 	managedClusterMTV string,
-) error {
+) (bool, error) {
 	log := log.FromContext(ctx)
 
 	// Safely get the URL from ManagedClusterClientConfigs
@@ -379,15 +392,15 @@ func (r *ManagedClusterReconciler) syncProviderSecret(
 	if err := r.Get(ctx, namespacedName, providerSecret); err != nil &&
 		!errors.IsNotFound(err) {
 		log.Error(err, "Failed to retrieve Provider secret")
-		return err
+		return false, err
 	}
 
 	// Update secret if data has changed
 	if r.secretNeedsUpdate(providerSecret, sourceSecret) {
-		return r.updateProviderSecret(ctx, providerSecret, sourceSecret)
+		return true, r.updateProviderSecret(ctx, providerSecret, sourceSecret)
 	}
 
-	return nil
+	return false, nil
 }
 
 // secretNeedsUpdate checks if the provider secret needs to be updated.
@@ -437,6 +450,36 @@ func (r *ManagedClusterReconciler) updateProviderSecret(
 	return nil
 }
 
+// nudgeProviderAfterTokenSync patches the Forklift Provider so validation runs again
+// after the hub provider secret receives a rotated MSA token.
+func (r *ManagedClusterReconciler) nudgeProviderAfterTokenSync(
+	ctx context.Context,
+	clusterName string,
+) error {
+	providerName := managedClusterMTVName(clusterName)
+	provider, err := r.DynamicClient.Resource(ProvidersGVR).
+		Namespace(MTVIntegrationsNamespace).
+		Get(ctx, providerName, metav1.GetOptions{})
+	if errors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	annotations := provider.GetAnnotations()
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	annotations[providerTokenSyncAnnotation] = time.Now().UTC().Format(time.RFC3339Nano)
+	provider.SetAnnotations(annotations)
+
+	_, err = r.DynamicClient.Resource(ProvidersGVR).
+		Namespace(MTVIntegrationsNamespace).
+		Update(ctx, provider, metav1.UpdateOptions{})
+	return err
+}
+
 // reconcileProviderResources handles provider resource reconciliation
 func (r *ManagedClusterReconciler) reconcileProviderResources(
 	ctx context.Context,
@@ -459,6 +502,11 @@ func (r *ManagedClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&clusterv1.ManagedCluster{}).
 		Owns(&auth.ManagedServiceAccount{}). // Watch ManagedServiceAccounts owned by ManagedClusters
+		Watches(
+			&corev1.Secret{},
+			handler.EnqueueRequestsFromMapFunc(r.mapMSATokenSecretToManagedCluster),
+			builder.WithPredicates(msaTokenSecretPredicate()),
+		).
 		Watches(
 			// Watch the Provider CRD
 			&apiextensionsv1.CustomResourceDefinition{},
