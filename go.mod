@@ -1,6 +1,6 @@
 module github.com/stolostron/mtv-integrations
 
-go 1.26.10
+go 1.27.4
 
 require (
 	github.com/kubev2v/forklift v0.0.0-20260209084653-daccac89c9ac
