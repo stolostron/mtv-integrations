@@ -364,8 +364,8 @@ func TestCleanupManagedClusterResources_DeletesResources(t *testing.T) {
 		},
 	}}
 	provider := &unstructured.Unstructured{Object: map[string]interface{}{
-		"apiVersion": "forklift.konveyor.io/v1beta1",
-		"kind":       "Provider",
+		"apiVersion": forkliftProviderAPIVersion,
+		"kind":       forkliftProviderKind,
 		"metadata": map[string]interface{}{
 			"name":      "test-cluster-mtv",
 			"namespace": MTVIntegrationsNamespace,
@@ -696,4 +696,144 @@ func TestUpdateProviderSecret_PreservesCustomCAAndSyncsToken(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []byte("new-token"), updated.Data["token"])
 	assert.Equal(t, bundle, updated.Data["cacert"])
+}
+
+func TestIsMTVManagedServiceAccountTokenSecret(t *testing.T) {
+	t.Run("accepts labeled mtv MSA token secret", func(t *testing.T) {
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "cluster-a-mtv-token-abc",
+				Namespace: "cluster-a",
+				Labels: map[string]string{
+					labelMSAIsManagedServiceAccount: "true",
+					labelMSAName:                    "cluster-a-mtv",
+				},
+			},
+		}
+		assert.True(t, isMTVManagedServiceAccountTokenSecret(secret))
+	})
+
+	t.Run("rejects non-mtv MSA secrets", func(t *testing.T) {
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "other-token",
+				Namespace: "cluster-a",
+				Labels: map[string]string{
+					labelMSAIsManagedServiceAccount: "true",
+					labelMSAName:                    "other-msa",
+				},
+			},
+		}
+		assert.False(t, isMTVManagedServiceAccountTokenSecret(secret))
+	})
+}
+
+func TestMapMSATokenSecretToManagedCluster(t *testing.T) {
+	reconciler := &ManagedClusterReconciler{}
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "cluster-a-mtv-token",
+			Namespace: "cluster-a",
+			Labels: map[string]string{
+				labelMSAIsManagedServiceAccount: "true",
+				labelMSAName:                    "cluster-a-mtv",
+			},
+		},
+	}
+
+	reqs := reconciler.mapMSATokenSecretToManagedCluster(context.TODO(), secret)
+	require.Len(t, reqs, 1)
+	assert.Equal(t, "cluster-a", reqs[0].Name)
+}
+
+func TestReconcile_UpdatesProviderSecretOnTokenRotation(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = clusterv1.Install(scheme)
+	_ = auth.AddToScheme(scheme)
+	_ = corev1.AddToScheme(scheme)
+	_ = apiextensionsv1.AddToScheme(scheme)
+	_ = appsv1.AddToScheme(scheme)
+
+	managedCluster := &clusterv1.ManagedCluster{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "test-cluster",
+			Labels:     map[string]string{LabelCNVOperatorInstall: "true"},
+			Finalizers: []string{ManagedClusterFinalizer},
+		},
+		Spec: clusterv1.ManagedClusterSpec{
+			ManagedClusterClientConfigs: []clusterv1.ClientConfig{
+				{URL: "https://example.com"},
+			},
+		},
+	}
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-cluster-mtv",
+			Namespace: "test-cluster",
+		},
+		Data: map[string][]byte{
+			"token":  []byte("token-v1"),
+			"ca.crt": []byte("test-ca"),
+		},
+	}
+	deployment := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "managed-serviceaccount-addon-agent",
+			Namespace: "open-cluster-management-agent-addon",
+		},
+	}
+
+	k8sClient := clientfake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(providerCrd, managedCluster, secret, deployment).Build()
+
+	provider := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": forkliftProviderAPIVersion,
+		"kind":       forkliftProviderKind,
+		"metadata": map[string]interface{}{
+			"name":      "test-cluster-mtv",
+			"namespace": MTVIntegrationsNamespace,
+		},
+	}}
+	dynClient := fake.NewSimpleDynamicClient(scheme, provider)
+
+	reconciler := &ManagedClusterReconciler{
+		Client:        k8sClient,
+		Scheme:        scheme,
+		DynamicClient: dynClient,
+	}
+
+	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "test-cluster"}}
+	_, err := reconciler.Reconcile(context.TODO(), req)
+	require.NoError(t, err)
+
+	msa := &auth.ManagedServiceAccount{}
+	require.NoError(t, k8sClient.Get(context.TODO(),
+		types.NamespacedName{Name: "test-cluster-mtv", Namespace: "test-cluster"}, msa))
+	msa.Status.TokenSecretRef = &auth.SecretRef{Name: "test-cluster-mtv"}
+	require.NoError(t, k8sClient.Update(context.TODO(), msa))
+
+	result, err := reconciler.Reconcile(context.TODO(), req)
+	require.NoError(t, err)
+	assert.Equal(t, msaTokenResyncInterval, result.RequeueAfter)
+
+	providerSecret := &corev1.Secret{}
+	require.NoError(t, k8sClient.Get(context.TODO(),
+		types.NamespacedName{Name: "test-cluster-mtv", Namespace: MTVIntegrationsNamespace}, providerSecret))
+	assert.Equal(t, []byte("token-v1"), providerSecret.Data["token"])
+
+	secret.Data["token"] = []byte("token-v2")
+	require.NoError(t, k8sClient.Update(context.TODO(), secret))
+
+	_, err = reconciler.Reconcile(context.TODO(), req)
+	require.NoError(t, err)
+
+	require.NoError(t, k8sClient.Get(context.TODO(),
+		types.NamespacedName{Name: "test-cluster-mtv", Namespace: MTVIntegrationsNamespace}, providerSecret))
+	assert.Equal(t, []byte("token-v2"), providerSecret.Data["token"])
+
+	updatedProvider, err := dynClient.Resource(ProvidersGVR).Namespace(MTVIntegrationsNamespace).Get(
+		context.TODO(), "test-cluster-mtv", metav1.GetOptions{})
+	require.NoError(t, err)
+	_, ok := updatedProvider.GetAnnotations()[providerTokenSyncAnnotation]
+	assert.True(t, ok)
 }
