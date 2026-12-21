@@ -832,6 +832,17 @@ func TestSecretNeedsUpdate(t *testing.T) {
 	}
 
 	assert.False(t, reconciler.secretNeedsUpdate(secret3, secret4))
+
+	secret4.ResourceVersion = "7"
+	secret3.Annotations = map[string]string{
+		providerSyncedMSATokenRVAnnotation: "7",
+	}
+	assert.False(t, reconciler.secretNeedsUpdate(secret3, secret4),
+		"matching data and synced RV annotation should not need update")
+
+	secret3.Annotations = nil
+	assert.True(t, reconciler.secretNeedsUpdate(secret3, secret4),
+		"legacy hub secrets with matching token/CA still need the synced RV annotation")
 }
 
 func TestUpdateProviderSecret_PreservesCustomCAAndSyncsToken(t *testing.T) {
@@ -1091,6 +1102,8 @@ func TestReconcile_SkipsProviderWhenMSATokenSecretPending(t *testing.T) {
 	_, err = dynClient.Resource(ProvidersGVR).Namespace(MTVIntegrationsNamespace).Get(
 		context.TODO(), "pending-token-cluster-mtv", metav1.GetOptions{})
 	require.Error(t, err, "Provider must not exist until the MSA token secret is ready")
+	assert.True(t, apierrors.IsNotFound(err),
+		"Get must fail with NotFound, not an unrelated error")
 }
 
 func TestNudgeProviderAfterTokenSync_whenProviderMissing(t *testing.T) {

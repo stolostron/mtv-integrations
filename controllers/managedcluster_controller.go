@@ -436,8 +436,18 @@ func (r *ManagedClusterReconciler) secretNeedsUpdate(
 		currentToken = providerSecret.Data["token"]
 	}
 	mergedCA := mergeCACert(currentCA, sourceSecret.Data["ca.crt"])
-	return !bytes.Equal(currentCA, mergedCA) ||
-		!bytes.Equal(currentToken, sourceSecret.Data["token"])
+	if !bytes.Equal(currentCA, mergedCA) ||
+		!bytes.Equal(currentToken, sourceSecret.Data["token"]) {
+		return true
+	}
+	return providerSyncedMSATokenRV(providerSecret) != sourceSecret.ResourceVersion
+}
+
+func providerSyncedMSATokenRV(secret *corev1.Secret) string {
+	if secret.Annotations == nil {
+		return ""
+	}
+	return secret.Annotations[providerSyncedMSATokenRVAnnotation]
 }
 
 // updateProviderSecret updates the provider secret with new data
