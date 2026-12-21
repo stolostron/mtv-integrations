@@ -102,19 +102,18 @@ func EnsureMSATokenSecret(
 		if getErr != nil {
 			return getErr
 		}
-		secret = existing.DeepCopy()
-		if secret.Labels == nil {
-			secret.Labels = map[string]string{}
-		}
-		secret.Labels[labelMSAIsManagedServiceAccount] = "true"
-		secret.Labels[labelMSAName] = msaName
-		secret.Data = map[string][]byte{
-			"token":  []byte("dummy-token"),
-			"ca.crt": []byte("dummy-ca"),
-		}
-		_, updateErr := client.CoreV1().Secrets(clusterName).Update(ctx, secret, metav1.UpdateOptions{})
-		if updateErr != nil {
-			return updateErr
+		if existing.Labels[labelMSAIsManagedServiceAccount] != "true" ||
+			existing.Labels[labelMSAName] != msaName {
+			secret = existing.DeepCopy()
+			if secret.Labels == nil {
+				secret.Labels = map[string]string{}
+			}
+			secret.Labels[labelMSAIsManagedServiceAccount] = "true"
+			secret.Labels[labelMSAName] = msaName
+			if _, updateErr := client.CoreV1().Secrets(clusterName).Update(
+				ctx, secret, metav1.UpdateOptions{}); updateErr != nil {
+				return updateErr
+			}
 		}
 	}
 
