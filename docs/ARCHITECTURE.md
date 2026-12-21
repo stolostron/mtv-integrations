@@ -31,7 +31,7 @@ MTV Integrations runs as a single Deployment in the `open-cluster-management` na
 
 ### ManagedCluster Reconciler
 
-**Trigger:** ManagedCluster labeled `acm/cnv-operator-install: "true"`.
+**Trigger:** ManagedCluster labeled `acm/cnv-operator-install: "true"`, plus ManagedServiceAccount token **Secret** updates in the cluster namespace and a periodic reconcile (~30m) as a safety net for MSA token rotation.
 
 **What it creates (all named `<cluster>-mtv`):**
 
