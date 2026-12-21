@@ -125,11 +125,11 @@ func TestReconcile_CreatesManagedServiceAccount(t *testing.T) {
 
 func TestReconcile_CreatesClusterPermission(t *testing.T) {
 	scheme := runtime.NewScheme()
-	require.NoError(t, clusterv1.Install(scheme))
-	require.NoError(t, auth.AddToScheme(scheme))
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, apiextensionsv1.AddToScheme(scheme))
-	require.NoError(t, appsv1.AddToScheme(scheme))
+	require.NoError(t, clusterv1.Install(scheme), "test scheme must register clusterv1")
+	require.NoError(t, auth.AddToScheme(scheme), "test scheme must register MSA APIs")
+	require.NoError(t, corev1.AddToScheme(scheme), "test scheme must register corev1")
+	require.NoError(t, apiextensionsv1.AddToScheme(scheme), "test scheme must register apiextensions")
+	require.NoError(t, appsv1.AddToScheme(scheme), "test scheme must register appsv1")
 
 	managedCluster := &clusterv1.ManagedCluster{
 		ObjectMeta: metav1.ObjectMeta{
@@ -650,11 +650,11 @@ func TestAdvisorClusterPermissionPayload(t *testing.T) {
 
 func TestReconcile_CreatesAdvisorClusterPermission(t *testing.T) {
 	scheme := runtime.NewScheme()
-	require.NoError(t, clusterv1.Install(scheme))
-	require.NoError(t, auth.AddToScheme(scheme))
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, apiextensionsv1.AddToScheme(scheme))
-	require.NoError(t, appsv1.AddToScheme(scheme))
+	require.NoError(t, clusterv1.Install(scheme), "test scheme must register clusterv1")
+	require.NoError(t, auth.AddToScheme(scheme), "test scheme must register MSA APIs")
+	require.NoError(t, corev1.AddToScheme(scheme), "test scheme must register corev1")
+	require.NoError(t, apiextensionsv1.AddToScheme(scheme), "test scheme must register apiextensions")
+	require.NoError(t, appsv1.AddToScheme(scheme), "test scheme must register appsv1")
 
 	managedCluster := &clusterv1.ManagedCluster{
 		ObjectMeta: metav1.ObjectMeta{
@@ -1034,7 +1034,7 @@ func TestReconcile_UpdatesProviderSecretOnTokenRotation(t *testing.T) {
 
 	settingsAfter, found, err := unstructured.NestedStringMap(
 		updatedProvider.Object, "spec", "settings")
-	require.NoError(t, err)
+	require.NoError(t, err, "Provider spec.settings must be readable after the token nudge")
 	require.True(t, found, "token nudge must patch Provider spec.settings for Forklift predicate")
 	assert.NotEmpty(t, settingsAfter[providerTokenSyncSettingsKey],
 		"settings must record the token sync instant so generation advances")
