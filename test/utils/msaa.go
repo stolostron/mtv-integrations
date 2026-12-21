@@ -3,6 +3,7 @@ package utils
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -96,12 +97,12 @@ func EnsureMSATokenSecret(
 
 	_, err := client.CoreV1().Secrets(clusterName).Create(ctx, secret, metav1.CreateOptions{})
 	if err != nil && !apierrors.IsAlreadyExists(err) {
-		return err
+		return fmt.Errorf("create MSA token secret %s/%s: %w", clusterName, msaName, err)
 	}
 	if apierrors.IsAlreadyExists(err) {
 		existing, getErr := client.CoreV1().Secrets(clusterName).Get(ctx, msaName, metav1.GetOptions{})
 		if getErr != nil {
-			return getErr
+			return fmt.Errorf("get MSA token secret %s/%s: %w", clusterName, msaName, getErr)
 		}
 		if existing.Labels[labelMSAIsManagedServiceAccount] != "true" ||
 			existing.Labels[labelMSAName] != msaName {
@@ -113,7 +114,7 @@ func EnsureMSATokenSecret(
 			secret.Labels[labelMSAName] = msaName
 			if _, updateErr := client.CoreV1().Secrets(clusterName).Update(
 				ctx, secret, metav1.UpdateOptions{}); updateErr != nil {
-				return updateErr
+				return fmt.Errorf("update MSA token secret labels %s/%s: %w", clusterName, msaName, updateErr)
 			}
 		}
 	}
@@ -122,18 +123,20 @@ func EnsureMSATokenSecret(
 	statusPatch, err := json.Marshal(map[string]interface{}{
 		"status": map[string]interface{}{
 			"tokenSecretRef": map[string]interface{}{
-				"name":                   msaName,
+				"name":                 msaName,
 				"lastRefreshTimestamp": now,
 			},
 		},
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("marshal MSA %s/%s status patch: %w", clusterName, msaName, err)
 	}
 
-	_, err = dyn.Resource(managedServiceAccountsGVR).Namespace(clusterName).Patch(
-		ctx, msaName, types.MergePatchType, statusPatch, metav1.PatchOptions{}, "status")
-	return err
+	if _, err = dyn.Resource(managedServiceAccountsGVR).Namespace(clusterName).Patch(
+		ctx, msaName, types.MergePatchType, statusPatch, metav1.PatchOptions{}, "status"); err != nil {
+		return fmt.Errorf("patch MSA %s/%s tokenSecretRef status: %w", clusterName, msaName, err)
+	}
+	return nil
 }
 
 // MSAExists reports whether the named ManagedServiceAccount exists in the cluster namespace.
@@ -143,7 +146,7 @@ func MSAExists(ctx context.Context, dyn dynamic.Interface, clusterName, msaName 
 		return false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("get managed service account %s/%s: %w", clusterName, msaName, err)
 	}
 	return true, nil
 }
