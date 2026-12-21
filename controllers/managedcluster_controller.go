@@ -150,7 +150,7 @@ func (r *ManagedClusterReconciler) reconcileActiveCluster(
 	}
 
 	// Handle provider secrets synchronization
-	tokenUpdated, msaTokenSecret, secretPending, err := r.handleProviderSecrets(
+	tokenUpdated, _, secretPending, err := r.handleProviderSecrets(
 		ctx, managedCluster, managedServiceAccount, managedClusterMTV)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -178,7 +178,7 @@ func (r *ManagedClusterReconciler) reconcileActiveCluster(
 			return ctrl.Result{}, err
 		}
 		if providerNudged {
-			if err := r.markProviderNudgeComplete(ctx, managedClusterMTV, msaTokenSecret); err != nil {
+			if err := r.markProviderNudgeComplete(ctx, managedClusterMTV); err != nil {
 				return ctrl.Result{}, err
 			}
 		}
@@ -480,7 +480,6 @@ func (r *ManagedClusterReconciler) providerNudgePending(
 func (r *ManagedClusterReconciler) markProviderNudgeComplete(
 	ctx context.Context,
 	managedClusterMTV string,
-	msaTokenSecret *corev1.Secret,
 ) error {
 	providerSecret := &corev1.Secret{}
 	namespacedName := types.NamespacedName{
@@ -496,9 +495,6 @@ func (r *ManagedClusterReconciler) markProviderNudgeComplete(
 	syncedRV := ""
 	if providerSecret.Annotations != nil {
 		syncedRV = providerSecret.Annotations[providerSyncedMSATokenRVAnnotation]
-	}
-	if syncedRV == "" && msaTokenSecret != nil {
-		syncedRV = msaTokenSecret.ResourceVersion
 	}
 	if syncedRV == "" {
 		return nil

@@ -918,6 +918,130 @@ func TestReconcile_SkipsProviderWhenMSATokenSecretPending(t *testing.T) {
 	require.Error(t, err, "Provider must not exist until the MSA token secret is ready")
 }
 
+func TestMarkProviderNudgeComplete_SkipsWhenSyncedAnnotationMissing(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme), "test scheme must register corev1")
+
+	providerSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "cluster-mtv",
+			Namespace: MTVIntegrationsNamespace,
+		},
+		Data: map[string][]byte{"token": []byte("t")},
+	}
+	k8sClient := clientfake.NewClientBuilder().WithScheme(scheme).WithObjects(providerSecret).Build()
+	reconciler := &ManagedClusterReconciler{Client: k8sClient}
+
+	require.NoError(t, reconciler.markProviderNudgeComplete(context.TODO(), "cluster-mtv"),
+		"missing synced annotation should be a no-op")
+
+	updated := &corev1.Secret{}
+	require.NoError(t, k8sClient.Get(context.TODO(),
+		types.NamespacedName{Name: "cluster-mtv", Namespace: MTVIntegrationsNamespace}, updated))
+	_, hasNudged := updated.Annotations[providerNudgedMSATokenRVAnnotation]
+	assert.False(t, hasNudged,
+		"nudged marker must not be written without a matching synced marker")
+}
+
+func TestMarkProviderNudgeComplete_RecordsNudgedRV(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme), "test scheme must register corev1")
+
+	providerSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "cluster-mtv",
+			Namespace: MTVIntegrationsNamespace,
+			Annotations: map[string]string{
+				providerSyncedMSATokenRVAnnotation: "42",
+			},
+		},
+	}
+	k8sClient := clientfake.NewClientBuilder().WithScheme(scheme).WithObjects(providerSecret).Build()
+	reconciler := &ManagedClusterReconciler{Client: k8sClient}
+
+	require.NoError(t, reconciler.markProviderNudgeComplete(context.TODO(), "cluster-mtv"))
+
+	updated := &corev1.Secret{}
+	require.NoError(t, k8sClient.Get(context.TODO(),
+		types.NamespacedName{Name: "cluster-mtv", Namespace: MTVIntegrationsNamespace}, updated))
+	assert.Equal(t, "42", updated.Annotations[providerNudgedMSATokenRVAnnotation],
+		"nudged marker must match the synced MSA token resource version")
+}
+
+func TestProviderNudgePending(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme), "test scheme must register corev1")
+
+	tests := []struct {
+		name       string
+		secret     *corev1.Secret
+		want       bool
+		wantErr    bool
+		secretName string
+	}{
+		{
+			name:       "missing secret",
+			secretName: "absent-mtv",
+			want:       false,
+		},
+		{
+			name: "no annotations",
+			secret: &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "no-ann-mtv", Namespace: MTVIntegrationsNamespace},
+			},
+			secretName: "no-ann-mtv",
+			want:       false,
+		},
+		{
+			name: "synced matches nudged",
+			secret: &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "done-mtv",
+					Namespace: MTVIntegrationsNamespace,
+					Annotations: map[string]string{
+						providerSyncedMSATokenRVAnnotation: "7",
+						providerNudgedMSATokenRVAnnotation: "7",
+					},
+				},
+			},
+			secretName: "done-mtv",
+			want:       false,
+		},
+		{
+			name: "synced ahead of nudge",
+			secret: &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "pending-mtv",
+					Namespace: MTVIntegrationsNamespace,
+					Annotations: map[string]string{
+						providerSyncedMSATokenRVAnnotation: "8",
+						providerNudgedMSATokenRVAnnotation: "7",
+					},
+				},
+			},
+			secretName: "pending-mtv",
+			want:       true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			builder := clientfake.NewClientBuilder().WithScheme(scheme)
+			if tt.secret != nil {
+				builder = builder.WithObjects(tt.secret)
+			}
+			reconciler := &ManagedClusterReconciler{Client: builder.Build()}
+			got, err := reconciler.providerNudgePending(context.TODO(), tt.secretName)
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestNudgeProviderAfterTokenSync_whenProviderMissing(t *testing.T) {
 	scheme := runtime.NewScheme()
 	dynClient := fake.NewSimpleDynamicClient(scheme)
