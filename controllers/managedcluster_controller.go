@@ -33,6 +33,8 @@ import (
 // ManagedClusterReconciler reconciles a ManagedCluster object
 type ManagedClusterReconciler struct {
 	client.Client
+	// APIReader loads hub provider secrets bypassing the manager cache (MSA-labeled Secret cache only).
+	APIReader     client.Reader
 	Scheme        *runtime.Scheme
 	DynamicClient dynamic.Interface
 }
@@ -385,7 +387,7 @@ func (r *ManagedClusterReconciler) syncProviderSecret(
 		Namespace: MTVIntegrationsNamespace,
 	}
 
-	if err := r.Client.Get(ctx, namespacedName, providerSecret); err != nil &&
+	if err := r.getHubProviderSecret(ctx, namespacedName, providerSecret); err != nil &&
 		!errors.IsNotFound(err) {
 		log.Error(err, "Failed to retrieve Provider secret")
 		return false, err
@@ -451,12 +453,24 @@ func (r *ManagedClusterReconciler) updateProviderSecret(
 	return nil
 }
 
+func (r *ManagedClusterReconciler) getHubProviderSecret(
+	ctx context.Context,
+	key types.NamespacedName,
+	secret *corev1.Secret,
+) error {
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
+	}
+	return reader.Get(ctx, key, secret)
+}
+
 func (r *ManagedClusterReconciler) providerNudgePending(
 	ctx context.Context,
 	managedClusterMTV string,
 ) (bool, error) {
 	providerSecret := &corev1.Secret{}
-	err := r.Get(ctx, types.NamespacedName{
+	err := r.getHubProviderSecret(ctx, types.NamespacedName{
 		Name: managedClusterMTV, Namespace: MTVIntegrationsNamespace,
 	}, providerSecret)
 	if errors.IsNotFound(err) {
@@ -482,7 +496,7 @@ func (r *ManagedClusterReconciler) markProviderNudgeComplete(
 	namespacedName := types.NamespacedName{
 		Name: managedClusterMTV, Namespace: MTVIntegrationsNamespace,
 	}
-	if err := r.Get(ctx, namespacedName, providerSecret); err != nil {
+	if err := r.getHubProviderSecret(ctx, namespacedName, providerSecret); err != nil {
 		if errors.IsNotFound(err) {
 			return nil
 		}
