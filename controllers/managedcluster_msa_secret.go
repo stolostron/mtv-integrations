@@ -9,6 +9,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -31,6 +32,13 @@ const (
 // msaTokenResyncInterval is shorter than the default 60m MSA token validity so
 // steady-state clusters still reconcile if a Secret watch event is missed.
 var msaTokenResyncInterval = 30 * time.Minute
+
+// MSATokenSecretCacheLabelSelector limits the manager Secret informer to OCM MSA token secrets.
+func MSATokenSecretCacheLabelSelector() labels.Selector {
+	return labels.Set{
+		labelMSAIsManagedServiceAccount: cnvOperatorInstallEnabled,
+	}.AsSelector()
+}
 
 func isMTVManagedServiceAccountTokenSecret(secret *corev1.Secret) bool {
 	if secret.Labels[labelMSAIsManagedServiceAccount] != cnvOperatorInstallEnabled {

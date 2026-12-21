@@ -13,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic/fake"
@@ -633,6 +634,89 @@ func TestSecretNeedsUpdate(t *testing.T) {
 
 	assert.False(t, reconciler.secretNeedsUpdate(secret3, secret4))
 }
+
+func TestUpdateProviderSecret_PreservesCustomCAAndSyncsToken(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+
+	clusterCA := testCertPEM(t, 1)
+	customCA := testCertPEM(t, 2)
+	bundle := concatPEM(customCA, clusterCA)
+
+	providerSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-cluster-mtv",
+			Namespace: MTVIntegrationsNamespace,
+		},
+		Data: map[string][]byte{
+			"cacert": bundle,
+			"token":  []byte("old-token"),
+		},
+	}
+	k8sClient := clientfake.NewClientBuilder().WithScheme(scheme).WithObjects(providerSecret).Build()
+	reconciler := &ManagedClusterReconciler{Client: k8sClient, Scheme: scheme}
+
+	sourceSecret := &corev1.Secret{
+		Data: map[string][]byte{
+			"ca.crt": clusterCA,
+			"token":  []byte("new-token"),
+		},
+	}
+
+	err := reconciler.updateProviderSecret(context.TODO(), providerSecret, sourceSecret)
+	require.NoError(t, err)
+
+	updated := &corev1.Secret{}
+	err = k8sClient.Get(context.TODO(), types.NamespacedName{
+		Name: "test-cluster-mtv", Namespace: MTVIntegrationsNamespace,
+	}, updated)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("new-token"), updated.Data["token"])
+	assert.Equal(t, bundle, updated.Data["cacert"])
+}
+
+func TestUpdateProviderSecret_NilDataMap(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+
+	clusterCA := testCertPEM(t, 1)
+	providerSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-cluster-mtv",
+			Namespace: MTVIntegrationsNamespace,
+		},
+	}
+	k8sClient := clientfake.NewClientBuilder().WithScheme(scheme).WithObjects(providerSecret).Build()
+	reconciler := &ManagedClusterReconciler{Client: k8sClient, Scheme: scheme}
+
+	sourceSecret := &corev1.Secret{
+		Data: map[string][]byte{
+			"ca.crt": clusterCA,
+			"token":  []byte("token-v1"),
+		},
+	}
+
+	err := reconciler.updateProviderSecret(context.TODO(), providerSecret, sourceSecret)
+	require.NoError(t, err)
+
+	updated := &corev1.Secret{}
+	err = k8sClient.Get(context.TODO(), types.NamespacedName{
+		Name: "test-cluster-mtv", Namespace: MTVIntegrationsNamespace,
+	}, updated)
+	require.NoError(t, err)
+	assert.Equal(t, clusterCA, updated.Data["cacert"])
+	assert.Equal(t, []byte("token-v1"), updated.Data["token"])
+}
+
+func TestMSATokenSecretCacheLabelSelector(t *testing.T) {
+	assert.True(t, MSATokenSecretCacheLabelSelector().Matches(labels.Set{
+		labelMSAIsManagedServiceAccount: "true",
+	}))
+	assert.False(t, MSATokenSecretCacheLabelSelector().Matches(labels.Set{
+		labelMSAIsManagedServiceAccount: "false",
+	}))
+}
+
 func TestIsMTVManagedServiceAccountTokenSecret(t *testing.T) {
 	t.Run("accepts labeled mtv MSA token secret", func(t *testing.T) {
 		secret := &corev1.Secret{
