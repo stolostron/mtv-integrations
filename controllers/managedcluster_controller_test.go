@@ -842,7 +842,8 @@ func TestReconcile_SkipsProviderWhenMSATokenSecretPending(t *testing.T) {
 
 	msa := &auth.ManagedServiceAccount{}
 	require.NoError(t, k8sClient.Get(context.TODO(),
-		types.NamespacedName{Name: "pending-token-cluster-mtv", Namespace: "pending-token-cluster"}, msa))
+		types.NamespacedName{Name: "pending-token-cluster-mtv", Namespace: "pending-token-cluster"}, msa),
+		"ManagedServiceAccount must exist so the test can confirm TokenSecretRef stays unset")
 	assert.Nil(t, msa.Status.TokenSecretRef,
 		"TokenSecretRef must stay unset so Provider creation remains gated")
 
