@@ -25,6 +25,7 @@ const (
 	providerNudgedMSATokenRVAnnotation = "mtv-integrations.open-cluster-management.io/nudged-msa-token-resource-version"
 	// providerTokenSyncSettingsKey bumps Provider spec so Forklift's ProviderPredicate accepts the update.
 	providerTokenSyncSettingsKey = "mtvIntegrationsTokenSyncAt"
+	cnvOperatorInstallEnabled    = "true"
 )
 
 // msaTokenResyncInterval is shorter than the default 60m MSA token validity so
