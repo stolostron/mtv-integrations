@@ -178,13 +178,18 @@ func (r *ManagedClusterReconciler) reconcileActiveCluster(
 	}
 
 	if tokenUpdated || nudgePending {
+		var providerNudged bool
 		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-			return r.nudgeProviderAfterTokenSync(ctx, managedCluster)
+			var nudgeErr error
+			providerNudged, nudgeErr = r.nudgeProviderAfterTokenSync(ctx, managedCluster)
+			return nudgeErr
 		}); err != nil {
 			return ctrl.Result{}, err
 		}
-		if err := r.markProviderNudgeComplete(ctx, managedClusterMTV, msaTokenSecret); err != nil {
-			return ctrl.Result{}, err
+		if providerNudged {
+			if err := r.markProviderNudgeComplete(ctx, managedClusterMTV, msaTokenSecret); err != nil {
+				return ctrl.Result{}, err
+			}
 		}
 	}
 
@@ -535,49 +540,36 @@ func (r *ManagedClusterReconciler) markProviderNudgeComplete(
 func (r *ManagedClusterReconciler) nudgeProviderAfterTokenSync(
 	ctx context.Context,
 	managedCluster *clusterv1.ManagedCluster,
-) error {
+) (bool, error) {
 	providerName := managedClusterMTVName(managedCluster.GetName())
-	provider, err := r.DynamicClient.Resource(ProvidersGVR).
-		Namespace(MTVIntegrationsNamespace).
-		Get(ctx, providerName, metav1.GetOptions{})
-	if errors.IsNotFound(err) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("get provider %s: %w", providerName, err)
-	}
-
 	syncAt := time.Now().UTC().Format(time.RFC3339Nano)
-	settings := map[string]string{}
-	if existing, found, nestedErr := unstructured.NestedStringMap(provider.Object, "spec", "settings"); nestedErr != nil {
-		return fmt.Errorf("read provider %s settings: %w", providerName, nestedErr)
-	} else if found {
-		settings = existing
-	}
-	settings[providerTokenSyncSettingsKey] = syncAt
-
 	patch := map[string]interface{}{
-		"metadata": map[string]interface{}{
+		payloadKeyMetadata: map[string]interface{}{
 			"annotations": map[string]interface{}{
 				providerTokenSyncAnnotation: syncAt,
 			},
 		},
 		"spec": map[string]interface{}{
-			"settings": settings,
+			"settings": map[string]interface{}{
+				providerTokenSyncSettingsKey: syncAt,
+			},
 		},
 	}
 	patchBytes, err := json.Marshal(patch)
 	if err != nil {
-		return fmt.Errorf("marshal provider %s nudge patch: %w", providerName, err)
+		return false, fmt.Errorf("marshal provider %s nudge patch: %w", providerName, err)
 	}
 
 	_, err = r.DynamicClient.Resource(ProvidersGVR).
 		Namespace(MTVIntegrationsNamespace).
 		Patch(ctx, providerName, types.MergePatchType, patchBytes, metav1.PatchOptions{})
-	if err != nil {
-		return fmt.Errorf("patch provider %s token-sync: %w", providerName, err)
+	if errors.IsNotFound(err) {
+		return false, nil
 	}
-	return nil
+	if err != nil {
+		return false, fmt.Errorf("patch provider %s token-sync: %w", providerName, err)
+	}
+	return true, nil
 }
 
 // reconcileProviderResources handles provider resource reconciliation
