@@ -19,6 +19,8 @@ const (
 
 	forkliftProviderAPIVersion = "forklift.konveyor.io/v1beta1"
 	forkliftProviderKind       = "Provider"
+	payloadKeyMetadata         = "metadata"
+	payloadKeySpec             = "spec"
 )
 
 var TokenWaitDuration = 4 * time.Second
@@ -51,7 +53,7 @@ func providerPayload(managedCluster *clusterv1.ManagedCluster) map[string]interf
 			unstructuredNameKey:      managedClusterMTV,
 			unstructuredNamespaceKey: MTVIntegrationsNamespace,
 		},
-		"spec": map[string]interface{}{
+		payloadKeySpec: map[string]interface{}{
 			"type": "openshift",
 			"url":  clusterURL,
 			"secret": map[string]interface{}{
@@ -71,7 +73,7 @@ func clusterPermissionPayload(managedCluster *clusterv1.ManagedCluster, msaaName
 			unstructuredNameKey:      managedClusterMTV,
 			unstructuredNamespaceKey: managedCluster.Name,
 		},
-		"spec": map[string]interface{}{
+		payloadKeySpec: map[string]interface{}{
 			"clusterRoleBinding": map[string]interface{}{
 				"subject": map[string]interface{}{
 					unstructuredKindKey:      "ServiceAccount",

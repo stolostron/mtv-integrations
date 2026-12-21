@@ -177,14 +177,14 @@ var _ = Describe("ManagedCluster cleanup", Ordered, func() {
 
 	seedMSAToken := func(ctx context.Context) {
 		Eventually(func() error {
-			ok, err := utils.MSAExists(ctx, dynamicClientHubAdmin, clusterName, clusterMTV)
+			ok, err := utils.MSAExists(ctx, dynamicClientHub, clusterName, clusterMTV)
 			if err != nil {
 				return err
 			}
 			if !ok {
 				return fmt.Errorf("managed service account %s not created yet", clusterMTV)
 			}
-			return utils.EnsureMSATokenSecret(ctx, clientHubAdmin, dynamicClientHubAdmin, clusterName, clusterMTV)
+			return utils.EnsureMSATokenSecret(ctx, clientHub, dynamicClientHub, clusterName, clusterMTV)
 		}, assertTimeout, assertInterval).Should(Succeed(),
 			"MSA token secret and TokenSecretRef should be seeded for e2e")
 	}

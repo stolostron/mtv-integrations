@@ -511,7 +511,7 @@ func (r *ManagedClusterReconciler) nudgeProviderAfterTokenSync(
 				providerTokenSyncAnnotation: syncAt,
 			},
 		},
-		"spec": map[string]interface{}{
+		payloadKeySpec: map[string]interface{}{
 			"settings": map[string]interface{}{
 				providerTokenSyncSettingsKey: syncAt,
 			},
