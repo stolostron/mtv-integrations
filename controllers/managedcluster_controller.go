@@ -165,9 +165,11 @@ func (r *ManagedClusterReconciler) reconcileActiveCluster(
 		return ctrl.Result{}, err
 	}
 
-	// Reconcile provider resources (create Provider even when the MSA token is not ready yet).
-	if err := r.reconcileProviderResources(ctx, managedCluster); err != nil {
-		return ctrl.Result{}, err
+	// Create the Forklift Provider only after the MSA token Secret is available.
+	if !secretPending {
+		if err := r.reconcileProviderResources(ctx, managedCluster); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	nudgePending, err := r.providerNudgePending(ctx, managedClusterMTV)
@@ -177,7 +179,7 @@ func (r *ManagedClusterReconciler) reconcileActiveCluster(
 
 	if tokenUpdated || nudgePending {
 		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-			return r.nudgeProviderAfterTokenSync(ctx, managedCluster.GetName())
+			return r.nudgeProviderAfterTokenSync(ctx, managedCluster)
 		}); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -531,15 +533,36 @@ func (r *ManagedClusterReconciler) markProviderNudgeComplete(
 // after the hub provider secret receives a rotated MSA token.
 func (r *ManagedClusterReconciler) nudgeProviderAfterTokenSync(
 	ctx context.Context,
-	clusterName string,
+	managedCluster *clusterv1.ManagedCluster,
 ) error {
-	providerName := managedClusterMTVName(clusterName)
+	providerName := managedClusterMTVName(managedCluster.GetName())
+	provider, err := r.DynamicClient.Resource(ProvidersGVR).
+		Namespace(MTVIntegrationsNamespace).
+		Get(ctx, providerName, metav1.GetOptions{})
+	if errors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("get provider %s: %w", providerName, err)
+	}
+
 	syncAt := time.Now().UTC().Format(time.RFC3339Nano)
+	settings := map[string]string{}
+	if existing, found, nestedErr := unstructured.NestedStringMap(provider.Object, "spec", "settings"); nestedErr != nil {
+		return fmt.Errorf("read provider %s settings: %w", providerName, nestedErr)
+	} else if found {
+		settings = existing
+	}
+	settings[providerTokenSyncSettingsKey] = syncAt
+
 	patch := map[string]interface{}{
 		"metadata": map[string]interface{}{
 			"annotations": map[string]interface{}{
 				providerTokenSyncAnnotation: syncAt,
 			},
+		},
+		"spec": map[string]interface{}{
+			"settings": settings,
 		},
 	}
 	patchBytes, err := json.Marshal(patch)
@@ -550,11 +573,8 @@ func (r *ManagedClusterReconciler) nudgeProviderAfterTokenSync(
 	_, err = r.DynamicClient.Resource(ProvidersGVR).
 		Namespace(MTVIntegrationsNamespace).
 		Patch(ctx, providerName, types.MergePatchType, patchBytes, metav1.PatchOptions{})
-	if errors.IsNotFound(err) {
-		return nil
-	}
 	if err != nil {
-		return fmt.Errorf("patch provider %s token-sync annotation: %w", providerName, err)
+		return fmt.Errorf("patch provider %s token-sync: %w", providerName, err)
 	}
 	return nil
 }
