@@ -134,14 +134,14 @@ var _ = Describe("ManagedCluster cleanup", Ordered, func() {
 			},
 		}
 
-		_, err := clientHub.CoreV1().Secrets(mtvIntegrationsNs).Get(ctx, clusterMTV, metav1.GetOptions{})
-		if err != nil {
-			if apierrors.IsNotFound(err) {
-				_, err = clientHub.CoreV1().Secrets(mtvIntegrationsNs).Create(ctx, desired, metav1.CreateOptions{})
-				Expect(err).NotTo(HaveOccurred())
-				return
-			}
+		// Create is racy with the controller, which writes this secret as soon as the MSA token
+		// is seeded. AlreadyExists means the hub secret is already present.
+		_, err := clientHub.CoreV1().Secrets(mtvIntegrationsNs).Create(ctx, desired, metav1.CreateOptions{})
+		if apierrors.IsAlreadyExists(err) {
+			return
 		}
+		Expect(err).NotTo(HaveOccurred(),
+			"hub provider secret %s/%s must exist before cleanup assertions", mtvIntegrationsNs, clusterMTV)
 	}
 
 	requireCRDsAndProviderCRD := func() {
@@ -160,20 +160,14 @@ var _ = Describe("ManagedCluster cleanup", Ordered, func() {
 	}
 
 	ensureNamespaces := func(ctx context.Context) {
-		// Ensure the managedCluster namespace exists (idempotent).
-		if _, err := clientHub.CoreV1().Namespaces().Get(ctx, clusterName, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+		for _, name := range []string{clusterName, mtvIntegrationsNs} {
 			_, err := clientHub.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{
-				ObjectMeta: metav1.ObjectMeta{Name: clusterName},
+				ObjectMeta: metav1.ObjectMeta{Name: name},
 			}, metav1.CreateOptions{})
-			Expect(err).NotTo(HaveOccurred())
-		}
-
-		if _, err := clientHub.CoreV1().Namespaces().Get(ctx,
-			mtvIntegrationsNs, metav1.GetOptions{}); apierrors.IsNotFound(err) {
-			_, err := clientHub.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{
-				ObjectMeta: metav1.ObjectMeta{Name: mtvIntegrationsNs},
-			}, metav1.CreateOptions{})
-			Expect(err).NotTo(HaveOccurred())
+			if apierrors.IsAlreadyExists(err) {
+				continue
+			}
+			Expect(err).NotTo(HaveOccurred(), "namespace %s must exist for the cleanup e2e", name)
 		}
 	}
 
