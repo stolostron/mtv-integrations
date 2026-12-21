@@ -106,7 +106,6 @@ func EnsureMSATokenSecret(
 			return getErr
 		}
 		secret = existing.DeepCopy()
-		secret.Labels = secret.ObjectMeta.Labels
 		if secret.Labels == nil {
 			secret.Labels = map[string]string{}
 		}
@@ -116,7 +115,8 @@ func EnsureMSATokenSecret(
 			"token":  []byte("dummy-token"),
 			"ca.crt": []byte("dummy-ca"),
 		}
-		if _, updateErr := client.CoreV1().Secrets(clusterName).Update(ctx, secret, metav1.UpdateOptions{}); updateErr != nil {
+		_, updateErr := client.CoreV1().Secrets(clusterName).Update(ctx, secret, metav1.UpdateOptions{})
+		if updateErr != nil {
 			return updateErr
 		}
 	}
