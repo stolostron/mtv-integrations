@@ -19,11 +19,15 @@ const (
 	labelMSAIsManagedServiceAccount = "authentication.open-cluster-management.io/is-managed-serviceaccount"
 	labelMSAName                    = "authentication.open-cluster-management.io/managed-serviceaccount-name"
 	providerTokenSyncAnnotation     = "mtv-integrations.open-cluster-management.io/last-token-sync"
+	// Tracks the MSA token Secret resourceVersion copied into the hub provider secret.
+	providerSyncedMSATokenRVAnnotation = "mtv-integrations.open-cluster-management.io/synced-msa-token-resource-version"
+	// Matches providerSyncedMSATokenRVAnnotation after a successful Forklift Provider nudge.
+	providerNudgedMSATokenRVAnnotation = "mtv-integrations.open-cluster-management.io/nudged-msa-token-resource-version"
 )
 
 // msaTokenResyncInterval is shorter than the default 60m MSA token validity so
 // steady-state clusters still reconcile if a Secret watch event is missed.
-var msaTokenResyncInterval = 45 * time.Minute
+var msaTokenResyncInterval = 30 * time.Minute
 
 func isMTVManagedServiceAccountTokenSecret(secret *corev1.Secret) bool {
 	if secret.Labels[labelMSAIsManagedServiceAccount] != cnvOperatorInstallEnabled {
