@@ -5,6 +5,7 @@ package e2e
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2" //nolint:revive // Ginkgo tests conventionally use dot imports.
@@ -197,9 +198,20 @@ var _ = Describe("ManagedCluster cleanup", Ordered, func() {
 		utils.Kubectl("label", "managedcluster", clusterName, "acm/cnv-operator-install=true", "--overwrite")
 		Eventually(finalizerPresent, assertTimeout).Should(BeTrue(), "expected MTV finalizer to be added")
 
-		// The controller normally creates the provider Secret from the ManagedServiceAccount token secret.
-		// In this e2e environment, we might not have the MSAA token flow, so create a dummy provider Secret
-		// to allow Provider reconciliation/validation to proceed.
+		// Without the MSAA addon, seed the MSA token Secret and status so the controller can sync
+		// the hub provider secret and create the Forklift Provider (after token ready).
+		Eventually(func() error {
+			ok, err := utils.MSAExists(ctx, dynamicClientHubAdmin, clusterName, clusterMTV)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("managed service account %s not created yet", clusterMTV)
+			}
+			return utils.EnsureMSATokenSecret(ctx, clientHubAdmin, dynamicClientHubAdmin, clusterName, clusterMTV)
+		}, assertTimeout).Should(Succeed(), "MSA token secret and TokenSecretRef should be seeded for e2e")
+
+		// Optional dummy secret if controller sync is slow; controller will overwrite token/cacert.
 		ensureProviderSecret()
 
 		// Ensure we actually have resources to later verify deletion semantics.
