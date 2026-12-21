@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -12,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -23,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/util/retry"
 	clusterv1 "open-cluster-management.io/api/cluster/v1"
 	auth "open-cluster-management.io/managed-serviceaccount/apis/authentication/v1beta1"
 )
@@ -30,6 +33,8 @@ import (
 // ManagedClusterReconciler reconciles a ManagedCluster object
 type ManagedClusterReconciler struct {
 	client.Client
+	// APIReader loads hub provider secrets bypassing the manager cache (MSA-labeled Secret cache only).
+	APIReader     client.Reader
 	Scheme        *runtime.Scheme
 	DynamicClient dynamic.Interface
 }
@@ -142,16 +147,45 @@ func (r *ManagedClusterReconciler) reconcileActiveCluster(
 	}
 
 	// Handle provider secrets synchronization
-	if err := r.handleProviderSecrets(ctx, managedCluster, managedServiceAccount, managedClusterMTV); err != nil {
+	tokenUpdated, msaTokenSecret, secretPending, err := r.handleProviderSecrets(
+		ctx, managedCluster, managedServiceAccount, managedClusterMTV)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	// Reconcile provider resources
-	if err := r.reconcileProviderResources(ctx, managedCluster); err != nil {
+	// Create the Forklift Provider only after the MSA token Secret is available.
+	if !secretPending {
+		if err := r.reconcileProviderResources(ctx, managedCluster); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
+	nudgePending, err := r.providerNudgePending(ctx, managedClusterMTV)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	return ctrl.Result{}, nil
+	if tokenUpdated || nudgePending {
+		var providerNudged bool
+		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			var nudgeErr error
+			providerNudged, nudgeErr = r.nudgeProviderAfterTokenSync(ctx, managedCluster)
+			return nudgeErr
+		}); err != nil {
+			return ctrl.Result{}, err
+		}
+		if providerNudged {
+			if err := r.markProviderNudgeComplete(ctx, managedClusterMTV, msaTokenSecret); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+	}
+
+	if secretPending {
+		return ctrl.Result{RequeueAfter: TokenWaitDuration}, nil
+	}
+
+	return ctrl.Result{RequeueAfter: msaTokenResyncInterval}, nil
 }
 
 // ensureFinalizerAndNamespace ensures finalizer is present and MTV namespace exists
@@ -289,7 +323,7 @@ func (r *ManagedClusterReconciler) handleProviderSecrets(
 	managedCluster *clusterv1.ManagedCluster,
 	managedServiceAccount *auth.ManagedServiceAccount,
 	managedClusterMTV string,
-) error {
+) (tokenUpdated bool, msaTokenSecret *corev1.Secret, secretPending bool, err error) {
 	log := log.FromContext(ctx)
 	managedClusterNamespace := managedCluster.Name
 
@@ -297,7 +331,7 @@ func (r *ManagedClusterReconciler) handleProviderSecrets(
 	if managedServiceAccount.Status.TokenSecretRef == nil ||
 		managedServiceAccount.Status.TokenSecretRef.Name == "" {
 		log.Info("ManagedServiceAccount secret is not ready")
-		return nil // Will be handled on next reconcile
+		return false, nil, true, nil
 	}
 
 	// Get source secret from ManagedServiceAccount using correct secret name from TokenSecretRef
@@ -309,11 +343,12 @@ func (r *ManagedClusterReconciler) handleProviderSecrets(
 
 	if err := r.Client.Get(ctx, namespacedName, ogSecret); err != nil {
 		log.Error(err, "Failed to retrieve ManagedServiceAccount secret")
-		return err
+		return false, nil, false, err
 	}
 
 	// Create or update provider secret
-	return r.syncProviderSecret(ctx, managedCluster, ogSecret, managedClusterMTV)
+	updated, syncErr := r.syncProviderSecret(ctx, managedCluster, ogSecret, managedClusterMTV)
+	return updated, ogSecret, false, syncErr
 }
 
 // syncProviderSecret synchronizes the provider secret with ManagedServiceAccount data
@@ -322,7 +357,7 @@ func (r *ManagedClusterReconciler) syncProviderSecret(
 	managedCluster *clusterv1.ManagedCluster,
 	sourceSecret *corev1.Secret,
 	managedClusterMTV string,
-) error {
+) (bool, error) {
 	log := log.FromContext(ctx)
 
 	// Safely get the URL from ManagedClusterClientConfigs
@@ -352,26 +387,36 @@ func (r *ManagedClusterReconciler) syncProviderSecret(
 		Namespace: MTVIntegrationsNamespace,
 	}
 
-	if err := r.Client.Get(ctx, namespacedName, providerSecret); err != nil &&
+	if err := r.getHubProviderSecret(ctx, namespacedName, providerSecret); err != nil &&
 		!errors.IsNotFound(err) {
 		log.Error(err, "Failed to retrieve Provider secret")
-		return err
+		return false, err
 	}
 
 	// Update secret if data has changed
 	if r.secretNeedsUpdate(providerSecret, sourceSecret) {
-		return r.updateProviderSecret(ctx, providerSecret, sourceSecret)
+		return true, r.updateProviderSecret(ctx, providerSecret, sourceSecret)
 	}
 
-	return nil
+	return false, nil
 }
 
-// secretNeedsUpdate checks if the provider secret needs to be updated
+// secretNeedsUpdate checks if the provider secret needs to be updated.
+// Token is always kept in sync with the ManagedServiceAccount secret. cacert is
+// updated when the MSA CA is missing from the bundle, or when cacert has junk
+// that TLS/Forklift would not use. Extra custom CA PEMs that parse as x509 are
+// not treated as drift.
 func (r *ManagedClusterReconciler) secretNeedsUpdate(
 	providerSecret, sourceSecret *corev1.Secret,
 ) bool {
-	return !bytes.Equal(providerSecret.Data["cacert"], sourceSecret.Data["ca.crt"]) ||
-		!bytes.Equal(providerSecret.Data["token"], sourceSecret.Data["token"])
+	var currentCA, currentToken []byte
+	if providerSecret.Data != nil {
+		currentCA = providerSecret.Data["cacert"]
+		currentToken = providerSecret.Data["token"]
+	}
+	mergedCA := mergeCACert(currentCA, sourceSecret.Data["ca.crt"])
+	return !bytes.Equal(currentCA, mergedCA) ||
+		!bytes.Equal(currentToken, sourceSecret.Data["token"])
 }
 
 // updateProviderSecret updates the provider secret with new data
@@ -384,8 +429,16 @@ func (r *ManagedClusterReconciler) updateProviderSecret(
 		"namespace", MTVIntegrationsNamespace)
 
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, providerSecret, func() error {
-		providerSecret.Data["cacert"] = sourceSecret.Data["ca.crt"]
+		if providerSecret.Data == nil {
+			providerSecret.Data = map[string][]byte{}
+		}
+		providerSecret.Data["cacert"] = mergeCACert(
+			providerSecret.Data["cacert"], sourceSecret.Data["ca.crt"])
 		providerSecret.Data["token"] = sourceSecret.Data["token"]
+		if providerSecret.Annotations == nil {
+			providerSecret.Annotations = map[string]string{}
+		}
+		providerSecret.Annotations[providerSyncedMSATokenRVAnnotation] = sourceSecret.ResourceVersion
 		return nil
 	})
 
@@ -398,6 +451,115 @@ func (r *ManagedClusterReconciler) updateProviderSecret(
 	log.Info("Created or Patched successfully", "secret", providerSecret.Name,
 		"namespace", MTVIntegrationsNamespace)
 	return nil
+}
+
+func (r *ManagedClusterReconciler) getHubProviderSecret(
+	ctx context.Context,
+	key types.NamespacedName,
+	secret *corev1.Secret,
+) error {
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
+	}
+	return reader.Get(ctx, key, secret)
+}
+
+func (r *ManagedClusterReconciler) providerNudgePending(
+	ctx context.Context,
+	managedClusterMTV string,
+) (bool, error) {
+	providerSecret := &corev1.Secret{}
+	err := r.getHubProviderSecret(ctx, types.NamespacedName{
+		Name: managedClusterMTV, Namespace: MTVIntegrationsNamespace,
+	}, providerSecret)
+	if errors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("get provider secret %s: %w", managedClusterMTV, err)
+	}
+	if providerSecret.Annotations == nil {
+		return false, nil
+	}
+	synced := providerSecret.Annotations[providerSyncedMSATokenRVAnnotation]
+	nudged := providerSecret.Annotations[providerNudgedMSATokenRVAnnotation]
+	return synced != "" && synced != nudged, nil
+}
+
+func (r *ManagedClusterReconciler) markProviderNudgeComplete(
+	ctx context.Context,
+	managedClusterMTV string,
+	msaTokenSecret *corev1.Secret,
+) error {
+	providerSecret := &corev1.Secret{}
+	namespacedName := types.NamespacedName{
+		Name: managedClusterMTV, Namespace: MTVIntegrationsNamespace,
+	}
+	if err := r.getHubProviderSecret(ctx, namespacedName, providerSecret); err != nil {
+		if errors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("get provider secret %s: %w", managedClusterMTV, err)
+	}
+
+	syncedRV := ""
+	if providerSecret.Annotations != nil {
+		syncedRV = providerSecret.Annotations[providerSyncedMSATokenRVAnnotation]
+	}
+	if syncedRV == "" && msaTokenSecret != nil {
+		syncedRV = msaTokenSecret.ResourceVersion
+	}
+	if syncedRV == "" {
+		return nil
+	}
+
+	original := providerSecret.DeepCopy()
+	if providerSecret.Annotations == nil {
+		providerSecret.Annotations = map[string]string{}
+	}
+	providerSecret.Annotations[providerNudgedMSATokenRVAnnotation] = syncedRV
+	if err := r.Patch(ctx, providerSecret, client.MergeFrom(original)); err != nil {
+		return fmt.Errorf("patch provider secret %s nudge marker: %w", managedClusterMTV, err)
+	}
+	return nil
+}
+
+// nudgeProviderAfterTokenSync patches the Forklift Provider so validation runs again
+// after the hub provider secret receives a rotated MSA token.
+func (r *ManagedClusterReconciler) nudgeProviderAfterTokenSync(
+	ctx context.Context,
+	managedCluster *clusterv1.ManagedCluster,
+) (bool, error) {
+	providerName := managedClusterMTVName(managedCluster.GetName())
+	syncAt := time.Now().UTC().Format(time.RFC3339Nano)
+	patch := map[string]interface{}{
+		payloadKeyMetadata: map[string]interface{}{
+			"annotations": map[string]interface{}{
+				providerTokenSyncAnnotation: syncAt,
+			},
+		},
+		payloadKeySpec: map[string]interface{}{
+			"settings": map[string]interface{}{
+				providerTokenSyncSettingsKey: syncAt,
+			},
+		},
+	}
+	patchBytes, err := json.Marshal(patch)
+	if err != nil {
+		return false, fmt.Errorf("marshal provider %s nudge patch: %w", providerName, err)
+	}
+
+	_, err = r.DynamicClient.Resource(ProvidersGVR).
+		Namespace(MTVIntegrationsNamespace).
+		Patch(ctx, providerName, types.MergePatchType, patchBytes, metav1.PatchOptions{})
+	if errors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("patch provider %s token-sync: %w", providerName, err)
+	}
+	return true, nil
 }
 
 // reconcileProviderResources handles provider resource reconciliation
@@ -422,6 +584,11 @@ func (r *ManagedClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&clusterv1.ManagedCluster{}).
 		Owns(&auth.ManagedServiceAccount{}). // Watch ManagedServiceAccounts owned by ManagedClusters
+		Watches(
+			&corev1.Secret{},
+			handler.EnqueueRequestsFromMapFunc(r.mapMSATokenSecretToManagedCluster),
+			builder.WithPredicates(msaTokenSecretPredicate()),
+		).
 		Watches(
 			// Watch the Provider CRD
 			&apiextensionsv1.CustomResourceDefinition{},
