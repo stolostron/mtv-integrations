@@ -752,11 +752,11 @@ func TestMapMSATokenSecretToManagedCluster(t *testing.T) {
 
 func TestReconcile_UpdatesProviderSecretOnTokenRotation(t *testing.T) {
 	scheme := runtime.NewScheme()
-	require.NoError(t, clusterv1.Install(scheme))
-	require.NoError(t, auth.AddToScheme(scheme))
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, apiextensionsv1.AddToScheme(scheme))
-	require.NoError(t, appsv1.AddToScheme(scheme))
+	require.NoError(t, clusterv1.Install(scheme), "test scheme must register clusterv1")
+	require.NoError(t, auth.AddToScheme(scheme), "test scheme must register MSA APIs")
+	require.NoError(t, corev1.AddToScheme(scheme), "test scheme must register corev1")
+	require.NoError(t, apiextensionsv1.AddToScheme(scheme), "test scheme must register apiextensions")
+	require.NoError(t, appsv1.AddToScheme(scheme), "test scheme must register appsv1")
 
 	managedCluster := &clusterv1.ManagedCluster{
 		ObjectMeta: metav1.ObjectMeta{
@@ -808,43 +808,49 @@ func TestReconcile_UpdatesProviderSecretOnTokenRotation(t *testing.T) {
 
 	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "test-cluster"}}
 	_, err := reconciler.Reconcile(context.TODO(), req)
-	require.NoError(t, err)
+	require.NoError(t, err, "initial reconcile should create the MTV ManagedServiceAccount")
 
 	msa := &auth.ManagedServiceAccount{}
 	require.NoError(t, k8sClient.Get(context.TODO(),
-		types.NamespacedName{Name: "test-cluster-mtv", Namespace: "test-cluster"}, msa))
+		types.NamespacedName{Name: "test-cluster-mtv", Namespace: "test-cluster"}, msa),
+		"ManagedServiceAccount must exist after the first reconcile")
 	msa.Status.TokenSecretRef = &auth.SecretRef{Name: "test-cluster-mtv"}
-	require.NoError(t, k8sClient.Update(context.TODO(), msa))
+	require.NoError(t, k8sClient.Update(context.TODO(), msa),
+		"test must set TokenSecretRef so the token secret is considered ready")
 
 	result, err := reconciler.Reconcile(context.TODO(), req)
-	require.NoError(t, err)
-	assert.Equal(t, msaTokenResyncInterval, result.RequeueAfter)
+	require.NoError(t, err, "reconcile with token ready should sync the hub provider secret")
+	assert.Equal(t, msaTokenResyncInterval, result.RequeueAfter,
+		"active clusters should periodic requeue for MSA token resync")
 
 	providerSecret := &corev1.Secret{}
 	require.NoError(t, k8sClient.Get(context.TODO(),
-		types.NamespacedName{Name: "test-cluster-mtv", Namespace: MTVIntegrationsNamespace}, providerSecret))
+		types.NamespacedName{Name: "test-cluster-mtv", Namespace: MTVIntegrationsNamespace}, providerSecret),
+		"hub provider secret must exist after token sync")
 	assert.Equal(t, []byte("token-v1"), providerSecret.Data["token"],
 		"hub provider secret should mirror the MSA token before rotation")
 
 	providerBeforeRotation, err := dynClient.Resource(ProvidersGVR).Namespace(MTVIntegrationsNamespace).Get(
 		context.TODO(), "test-cluster-mtv", metav1.GetOptions{})
-	require.NoError(t, err)
+	require.NoError(t, err, "Forklift Provider must exist before rotation")
 	annotationBeforeRotation := providerBeforeRotation.GetAnnotations()[providerTokenSyncAnnotation]
 
 	secret.Data["token"] = []byte("token-v2")
-	require.NoError(t, k8sClient.Update(context.TODO(), secret))
+	require.NoError(t, k8sClient.Update(context.TODO(), secret),
+		"test must update the spoke MSA token secret for rotation")
 
 	_, err = reconciler.Reconcile(context.TODO(), req)
-	require.NoError(t, err)
+	require.NoError(t, err, "reconcile after rotation must sync token and nudge the Provider")
 
 	require.NoError(t, k8sClient.Get(context.TODO(),
-		types.NamespacedName{Name: "test-cluster-mtv", Namespace: MTVIntegrationsNamespace}, providerSecret))
+		types.NamespacedName{Name: "test-cluster-mtv", Namespace: MTVIntegrationsNamespace}, providerSecret),
+		"hub provider secret must remain readable after rotation")
 	assert.Equal(t, []byte("token-v2"), providerSecret.Data["token"],
 		"token rotation must copy the new MSA token into the hub provider secret")
 
 	updatedProvider, err := dynClient.Resource(ProvidersGVR).Namespace(MTVIntegrationsNamespace).Get(
 		context.TODO(), "test-cluster-mtv", metav1.GetOptions{})
-	require.NoError(t, err)
+	require.NoError(t, err, "Forklift Provider must exist after rotation reconcile")
 	annotationAfterRotation := updatedProvider.GetAnnotations()[providerTokenSyncAnnotation]
 	assert.NotEmpty(t, annotationAfterRotation,
 		"Forklift Provider must be nudged after the hub secret token changes")
@@ -861,11 +867,11 @@ func TestReconcile_UpdatesProviderSecretOnTokenRotation(t *testing.T) {
 
 func TestReconcile_SkipsProviderWhenMSATokenSecretPending(t *testing.T) {
 	scheme := runtime.NewScheme()
-	require.NoError(t, clusterv1.Install(scheme))
-	require.NoError(t, auth.AddToScheme(scheme))
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, apiextensionsv1.AddToScheme(scheme))
-	require.NoError(t, appsv1.AddToScheme(scheme))
+	require.NoError(t, clusterv1.Install(scheme), "test scheme must register clusterv1")
+	require.NoError(t, auth.AddToScheme(scheme), "test scheme must register MSA APIs")
+	require.NoError(t, corev1.AddToScheme(scheme), "test scheme must register corev1")
+	require.NoError(t, apiextensionsv1.AddToScheme(scheme), "test scheme must register apiextensions")
+	require.NoError(t, appsv1.AddToScheme(scheme), "test scheme must register appsv1")
 
 	managedCluster := &clusterv1.ManagedCluster{
 		ObjectMeta: metav1.ObjectMeta{
@@ -909,4 +915,20 @@ func TestReconcile_SkipsProviderWhenMSATokenSecretPending(t *testing.T) {
 	_, err = dynClient.Resource(ProvidersGVR).Namespace(MTVIntegrationsNamespace).Get(
 		context.TODO(), "pending-token-cluster-mtv", metav1.GetOptions{})
 	require.Error(t, err, "Provider must not exist until the MSA token secret is ready")
+}
+
+func TestNudgeProviderAfterTokenSync_whenProviderMissing(t *testing.T) {
+	scheme := runtime.NewScheme()
+	dynClient := fake.NewSimpleDynamicClient(scheme)
+	reconciler := &ManagedClusterReconciler{
+		DynamicClient: dynClient,
+	}
+	managedCluster := &clusterv1.ManagedCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "missing-provider-cluster"},
+	}
+
+	nudged, err := reconciler.nudgeProviderAfterTokenSync(context.TODO(), managedCluster)
+	require.NoError(t, err, "missing Provider should be a no-op, not an error")
+	assert.False(t, nudged,
+		"nudge must report failure to patch so the hub secret nudge marker is not advanced")
 }
