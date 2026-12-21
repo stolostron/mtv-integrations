@@ -30,7 +30,8 @@ var _ = Describe("ManagedCluster cleanup", Ordered, func() {
 		mtvIntegrationsNs   = "mtv-integrations"
 		managedClusterFinal = "mtv-integrations.open-cluster-management.io/resource-cleanup"
 
-		assertTimeout = 60 * time.Second
+		assertTimeout  = 60 * time.Second
+		assertInterval = 100 * time.Millisecond
 	)
 
 	var (
@@ -82,14 +83,14 @@ var _ = Describe("ManagedCluster cleanup", Ordered, func() {
 		Eventually(func() error {
 			_, err := resourceGet(GinkgoT().Context(), gvr, namespace, clusterMTV)
 			return err
-		}, assertTimeout).Should(Succeed(), "%s expected %s/%s to exist", gvr.Resource, namespace, clusterMTV)
+		}, assertTimeout, assertInterval).Should(Succeed(), "%s expected %s/%s to exist", gvr.Resource, namespace, clusterMTV)
 	}
 
 	resourceGone := func(gvr schema.GroupVersionResource, namespace, name string) {
 		Eventually(func() bool {
 			_, err := resourceGet(GinkgoT().Context(), gvr, namespace, name)
 			return apierrors.IsNotFound(err)
-		}, assertTimeout).Should(BeTrue(), "%s expected %s/%s to be deleted", gvr.Resource, namespace, name)
+		}, assertTimeout, assertInterval).Should(BeTrue(), "%s expected %s/%s to be deleted", gvr.Resource, namespace, name)
 	}
 
 	getManagedCluster := func(ctx context.Context) (*unstructured.Unstructured, error) {
@@ -183,6 +184,20 @@ var _ = Describe("ManagedCluster cleanup", Ordered, func() {
 		resourceExists(ProvidersGVR, mtvIntegrationsNs)
 	}
 
+	seedMSAToken := func(ctx context.Context) {
+		Eventually(func() error {
+			ok, err := utils.MSAExists(ctx, dynamicClientHubAdmin, clusterName, clusterMTV)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("managed service account %s not created yet", clusterMTV)
+			}
+			return utils.EnsureMSATokenSecret(ctx, clientHubAdmin, dynamicClientHubAdmin, clusterName, clusterMTV)
+		}, assertTimeout, assertInterval).Should(Succeed(),
+			"MSA token secret and TokenSecretRef should be seeded for e2e")
+	}
+
 	ensureBaseline := func() {
 		// Ensure ManagedCluster exists.
 		utils.Kubectl("apply", "-f", managedClusterPath)
@@ -196,20 +211,11 @@ var _ = Describe("ManagedCluster cleanup", Ordered, func() {
 
 		// Enable management and wait for finalizer.
 		utils.Kubectl("label", "managedcluster", clusterName, "acm/cnv-operator-install=true", "--overwrite")
-		Eventually(finalizerPresent, assertTimeout).Should(BeTrue(), "expected MTV finalizer to be added")
+		Eventually(finalizerPresent, assertTimeout, assertInterval).Should(BeTrue(), "expected MTV finalizer to be added")
 
 		// Without the MSAA addon, seed the MSA token Secret and status so the controller can sync
 		// the hub provider secret and create the Forklift Provider (after token ready).
-		Eventually(func() error {
-			ok, err := utils.MSAExists(ctx, dynamicClientHubAdmin, clusterName, clusterMTV)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return fmt.Errorf("managed service account %s not created yet", clusterMTV)
-			}
-			return utils.EnsureMSATokenSecret(ctx, clientHubAdmin, dynamicClientHubAdmin, clusterName, clusterMTV)
-		}, assertTimeout).Should(Succeed(), "MSA token secret and TokenSecretRef should be seeded for e2e")
+		seedMSAToken(ctx)
 
 		// Optional dummy secret if controller sync is slow; controller will overwrite token/cacert.
 		ensureProviderSecret()
@@ -258,7 +264,7 @@ var _ = Describe("ManagedCluster cleanup", Ordered, func() {
 		// Trigger cleanup: remove the label that enables management.
 		utils.Kubectl("label", "managedcluster", clusterName, "acm/cnv-operator-install-")
 		// Finalizer should be removed by the controller.
-		Eventually(finalizerAbsent, assertTimeout).Should(BeTrue(), "expected MTV finalizer to be removed")
+		Eventually(finalizerAbsent, assertTimeout, assertInterval).Should(BeTrue(), "expected MTV finalizer to be removed")
 		// Resources should be deleted.
 		assertResourcesDeleted()
 
@@ -267,7 +273,10 @@ var _ = Describe("ManagedCluster cleanup", Ordered, func() {
 		// Re-enable management: add the label back.
 		utils.Kubectl("label", "managedcluster", clusterName, "acm/cnv-operator-install=true", "--overwrite")
 		// Finalizer is added by the controller.
-		Eventually(finalizerPresent, assertTimeout).Should(BeTrue(), "expected MTV finalizer to be added")
+		Eventually(finalizerPresent, assertTimeout, assertInterval).Should(BeTrue(),
+			"expected MTV finalizer to be added")
+		// Replacement MSA has no token until we seed it again (no MSAA addon in e2e).
+		seedMSAToken(GinkgoT().Context())
 		// Resources should be recreated.
 		assertResourcesExist()
 	})
@@ -281,7 +290,7 @@ var _ = Describe("ManagedCluster cleanup", Ordered, func() {
 		resourceGone(ManagedClusterGVR, "", clusterName)
 
 		// Finalizer should be removed by the controller.
-		Eventually(finalizerAbsent, assertTimeout).Should(BeTrue(), "expected MTV finalizer to be removed")
+		Eventually(finalizerAbsent, assertTimeout, assertInterval).Should(BeTrue(), "expected MTV finalizer to be removed")
 		// Resources should be deleted.
 		assertResourcesDeleted()
 	})
