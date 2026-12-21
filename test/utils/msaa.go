@@ -3,6 +3,7 @@ package utils
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -117,10 +118,12 @@ func EnsureMSATokenSecret(
 		}
 	}
 
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 	statusPatch, err := json.Marshal(map[string]interface{}{
 		"status": map[string]interface{}{
 			"tokenSecretRef": map[string]interface{}{
-				"name": msaName,
+				"name":                   msaName,
+				"lastRefreshTimestamp": now,
 			},
 		},
 	})
