@@ -207,7 +207,8 @@ var _ = Describe("ManagedCluster cleanup", Ordered, func() {
 
 		// Ensure MSAA deployment exists so the controller can compute its namespace.
 		err := utils.EnsureMSAADummyDeployment(ctx, clientHub, msaaNs)
-		Expect(err).NotTo(HaveOccurred())
+		Expect(err).NotTo(HaveOccurred(),
+			"dummy MSAA deployment must exist so the controller can resolve the addon namespace")
 
 		// Enable management and wait for finalizer.
 		utils.Kubectl("label", "managedcluster", clusterName, "acm/cnv-operator-install=true", "--overwrite")
