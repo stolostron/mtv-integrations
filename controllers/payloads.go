@@ -24,6 +24,8 @@ const (
 
 	clusterPermissionAPIVersion = "rbac.open-cluster-management.io/v1alpha1"
 	clusterPermissionKind       = "ClusterPermission"
+	forkliftProviderAPIVersion  = "forklift.konveyor.io/v1beta1"
+	forkliftProviderKind        = "Provider"
 )
 
 var TokenWaitDuration = 4 * time.Second
@@ -50,8 +52,8 @@ func providerPayload(managedCluster *clusterv1.ManagedCluster) map[string]interf
 	}
 
 	return map[string]interface{}{
-		payloadKeyAPIVersion: "forklift.konveyor.io/v1beta1",
-		payloadKeyKind:       "Provider",
+		payloadKeyAPIVersion: forkliftProviderAPIVersion,
+		payloadKeyKind:       forkliftProviderKind,
 		payloadKeyMetadata: map[string]interface{}{
 			payloadKeyName:      managedClusterMTV,
 			payloadKeyNamespace: MTVIntegrationsNamespace,
